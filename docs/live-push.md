@@ -70,4 +70,4 @@ agy reads hooks at startup, so sessions that were already open when you installe
 
 `routes.json` lives in the mailbox root, for example `~/.agent-mail/routes.json`.
 
-The sender's project is the working directory its MCP server runs in, which `mail_send` stores as `cwd` in each message. A session belongs to it when its working directory (`cwd` in Claude Code's session registry, the registered `cwd` for agy, the thread's `cwd` for Codex) is the same directory, or one is inside the other.
+The sender's project is the working directory its MCP server runs in, which `mail_send` stores as `cwd` in each message. A session belongs to it when its working directory (`cwd` in Claude Code's session registry, the registered `cwd` for agy, the thread's `cwd` for Codex) is the same directory, or one is inside the other. The closest session wins (the same directory first, then the fewest levels apart), and the most recently active one breaks a tie.

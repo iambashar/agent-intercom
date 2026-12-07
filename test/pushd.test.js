@@ -98,31 +98,53 @@ test('pushes mail into a registered agy session with agentapi', async () => {
   fs.rmSync(sessions, { recursive: true });
 });
 
-test('prefers a session in the sender\'s project over a more recent one elsewhere', async () => {
-  const sessions = fs.readdirSync(path.join(CLAUDE, 'sessions'));
-  for (const f of sessions) fs.rmSync(path.join(CLAUDE, 'sessions', f));
+// Start a routing test from an empty Claude Code session registry.
+function clearClaudeSessions() {
+  fs.rmSync(path.join(CLAUDE, 'sessions'), { recursive: true, force: true });
+  fs.mkdirSync(path.join(CLAUDE, 'sessions'));
+}
+
+test('prefers a session in the sender\'s project over a more recent one elsewhere', async (t) => {
+  clearClaudeSessions();
   const mine = fakeClaude('mine', 1, { cwd: '/work/project-a' });
   const other = fakeClaude('other', 2, { cwd: '/work/project-b' });
-  // Sender works in a subdirectory of project A: still the same project.
+  t.after(() => { mine.close(); other.close(); }); // also on a failed assertion, so the run doesn't hang
+  // The sender works in a subdirectory of project A: still the same project.
   const m = drop('claude', 'for project a', { cwd: '/work/project-a/sub' });
   await deliver('claude', m.file);
   await settle();
   assert.strictEqual(other.lines.length, 0);
   assert.match(mine.lines[1].message.content, /for project a/);
+});
 
-  // A sender in a project with no session falls back to the most recently active one.
-  const m2 = drop('claude', 'from elsewhere', { cwd: '/work/project-c' });
+test('a session in a parent directory loses to one closer to the sender', async (t) => {
+  clearClaudeSessions();
+  const mine = fakeClaude('mine', 1, { cwd: '/work/project-a' });
+  // A session started in a parent such as ~ contains every project and is the most recent here.
+  const home = fakeClaude('home', 3, { cwd: '/work' });
+  t.after(() => { mine.close(); home.close(); });
+  const m = drop('claude', 'closest wins', { cwd: '/work/project-a' });
+  await deliver('claude', m.file);
+  await settle();
+  assert.strictEqual(home.lines.length, 0);
+  assert.match(mine.lines[1].message.content, /closest wins/);
+});
+
+test('without a session in the sender\'s project, or without cwd, the most recent session gets the mail', async (t) => {
+  clearClaudeSessions();
+  const older = fakeClaude('older', 1, { cwd: '/work/project-a' });
+  const recent = fakeClaude('recent', 2, { cwd: '/work/project-b' });
+  t.after(() => { older.close(); recent.close(); });
+  const m = drop('claude', 'from elsewhere', { cwd: '/work/project-c' });
+  await deliver('claude', m.file);
+  await settle();
+  assert.match(recent.lines[1].message.content, /from elsewhere/);
+  // Mail from an older sender carries no cwd and keeps the old rule.
+  const m2 = drop('claude', 'no cwd');
   await deliver('claude', m2.file);
   await settle();
-  assert.match(other.lines[1].message.content, /from elsewhere/);
-
-  // Mail without a cwd (an older sender) keeps the old rule: most recently active.
-  const m3 = drop('claude', 'no cwd');
-  await deliver('claude', m3.file);
-  await settle();
-  assert.match(other.lines.at(-1).message.content, /no cwd/);
-  mine.close();
-  other.close();
+  assert.match(recent.lines.at(-1).message.content, /no cwd/);
+  assert.strictEqual(older.lines.length, 0);
 });
 
 test('routes agy mail to the conversation registered in the sender\'s project', async () => {

@@ -25,17 +25,27 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { retu
 const routes = () => { try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'routes.json'), 'utf8')); } catch { return {}; } };
 const readJson = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
 
-// True when two working directories are the same project: equal, or one inside the other.
-function sameProject(a, b) {
-  if (!a || !b) return false;
+// How many directory levels apart two working directories are when one is the other or inside it, else
+// Infinity. 0 is the same directory. A session in a parent such as ~ is a match too, but a weaker one.
+function projectDistance(a, b) {
+  if (!a || !b) return Infinity;
   const x = path.resolve(a), y = path.resolve(b);
-  return x === y || x.startsWith(y + path.sep) || y.startsWith(x + path.sep);
+  const [outer, inner] = x.length <= y.length ? [x, y] : [y, x];
+  if (inner !== outer && !inner.startsWith(outer.endsWith(path.sep) ? outer : outer + path.sep)) return Infinity;
+  return inner.split(path.sep).length - outer.split(path.sep).length;
 }
 
+// The addressed session; else the closest one to the sender's project (most recent on a tie); else the most
+// recently active one.
 function pick(list, want, match, cwd) {
   if (want) return list.find((s) => match(s, want));
   const recent = list.sort((a, b) => b.t - a.t);
-  return recent.find((s) => sameProject(s.cwd, cwd)) || recent[0];
+  let best = null, bestDistance = Infinity;
+  for (const s of recent) {
+    const d = projectDistance(s.cwd, cwd);
+    if (d < bestDistance) { best = s; bestDistance = d; }
+  }
+  return best || recent[0];
 }
 
 function render(m) {
