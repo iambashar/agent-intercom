@@ -78,7 +78,9 @@ function send({ to, body, reply_to }) {
   if (!NAME.test(to)) throw new Error(`invalid recipient "${to}": use letters, digits, _ and -, with optional .session suffixes`);
   ensure(dir(to, 'inbox'));
   const id = `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-  const msg = { id, from: ME, to, body, reply_to: reply_to || null, sent: new Date().toISOString() };
+  // cwd: the sender's working directory (its project), so the push daemon can prefer a recipient session in
+  // the same project when the address names no session.
+  const msg = { id, from: ME, to, body, reply_to: reply_to || null, sent: new Date().toISOString(), cwd: process.cwd() };
   const tmp = path.join(dir(to, 'inbox'), `.${id}.tmp`);
   fs.writeFileSync(tmp, JSON.stringify(msg));
   fs.renameSync(tmp, path.join(dir(to, 'inbox'), `${id}.json`)); // atomic: reader never sees half a file

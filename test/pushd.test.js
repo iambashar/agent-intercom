@@ -25,17 +25,17 @@ process.env.CODEX_DAEMON_DIR = path.join(tmp, 'no-codex-daemon');
 const { deliver, scan, recoverClaims } = require('../pushd.js');
 const { codexDaemon } = require('./fake-codex.js');
 
-function drop(to, body) {
+function drop(to, body, { cwd } = {}) {
   const id = `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
   const dir = path.join(MAIL, to, 'inbox');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${id}.json`);
-  fs.writeFileSync(file, JSON.stringify({ id, from: 'tester', to, body, reply_to: null, sent: new Date().toISOString() }));
+  fs.writeFileSync(file, JSON.stringify({ id, from: 'tester', to, body, reply_to: null, sent: new Date().toISOString(), cwd }));
   return { id, file, read: path.join(MAIL, to, 'read', `${id}.json`) };
 }
 
 // A fake Claude Code session: registry entry, key file and a socket that records each JSON line it gets.
-function fakeClaude(name, updatedAt, { hangUp = false } = {}) {
+function fakeClaude(name, updatedAt, { hangUp = false, cwd } = {}) {
   const sock = path.join(tmp, `${name}.sock`);
   const token = crypto.randomBytes(16).toString('hex');
   const lines = [];
@@ -49,7 +49,7 @@ function fakeClaude(name, updatedAt, { hangUp = false } = {}) {
     });
   }).listen(sock);
   const pid = process.pid;
-  const reg = { pid, sessionId: crypto.randomUUID(), name, messagingSocketPath: sock, statusUpdatedAt: updatedAt };
+  const reg = { pid, sessionId: crypto.randomUUID(), name, cwd, messagingSocketPath: sock, statusUpdatedAt: updatedAt };
   // Registry files are keyed by pid, so each fake session gets its own sessions dir entry name via a fake pid file.
   const fakePid = pid + Math.floor(Math.random() * 1000) + 1;
   const hash = crypto.createHash('sha256').update(path.resolve(sock)).digest('hex');
@@ -95,6 +95,50 @@ test('pushes mail into a registered agy session with agentapi', async () => {
   assert.strictEqual(token, 'tok');
   assert.deepStrictEqual(args.slice(0, 3), ['agentapi', 'send-message', 'conv-123']);
   assert.ok(fs.existsSync(m.read));
+  fs.rmSync(sessions, { recursive: true });
+});
+
+test('prefers a session in the sender\'s project over a more recent one elsewhere', async () => {
+  const sessions = fs.readdirSync(path.join(CLAUDE, 'sessions'));
+  for (const f of sessions) fs.rmSync(path.join(CLAUDE, 'sessions', f));
+  const mine = fakeClaude('mine', 1, { cwd: '/work/project-a' });
+  const other = fakeClaude('other', 2, { cwd: '/work/project-b' });
+  // Sender works in a subdirectory of project A: still the same project.
+  const m = drop('claude', 'for project a', { cwd: '/work/project-a/sub' });
+  await deliver('claude', m.file);
+  await settle();
+  assert.strictEqual(other.lines.length, 0);
+  assert.match(mine.lines[1].message.content, /for project a/);
+
+  // A sender in a project with no session falls back to the most recently active one.
+  const m2 = drop('claude', 'from elsewhere', { cwd: '/work/project-c' });
+  await deliver('claude', m2.file);
+  await settle();
+  assert.match(other.lines[1].message.content, /from elsewhere/);
+
+  // Mail without a cwd (an older sender) keeps the old rule: most recently active.
+  const m3 = drop('claude', 'no cwd');
+  await deliver('claude', m3.file);
+  await settle();
+  assert.match(other.lines.at(-1).message.content, /no cwd/);
+  mine.close();
+  other.close();
+});
+
+test('routes agy mail to the conversation registered in the sender\'s project', async () => {
+  const sessions = path.join(MAIL, 'gemini', 'sessions');
+  fs.mkdirSync(sessions, { recursive: true });
+  // Both entries use live pids so agySessions() keeps them.
+  fs.writeFileSync(path.join(sessions, `${process.pid}.json`), JSON.stringify({
+    pid: process.pid, conversationId: 'conv-a', cwd: '/work/project-a', lsAddress: 'localhost:9', csrfToken: 'tok', updatedAt: 1,
+  }));
+  fs.writeFileSync(path.join(sessions, `${process.ppid}.json`), JSON.stringify({
+    pid: process.ppid, conversationId: 'conv-b', cwd: '/work/project-b', lsAddress: 'localhost:9', csrfToken: 'tok', updatedAt: 2,
+  }));
+  const m = drop('gemini', 'for project a', { cwd: '/work/project-a' });
+  await deliver('gemini', m.file);
+  const args = fs.readFileSync(AGY_LOG, 'utf8').trim().split('\n').slice(2);
+  assert.deepStrictEqual(args.slice(0, 3), ['agentapi', 'send-message', 'conv-a']);
   fs.rmSync(sessions, { recursive: true });
 });
 

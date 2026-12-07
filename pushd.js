@@ -7,7 +7,8 @@
 // No live session -> the file stays in the inbox and the agent reads it with mail_check as before.
 // A message is claimed (renamed to <id>.json.pushing, which mail_check ignores) before it is pushed, so it is
 // delivered once: either by the push or by mail_check, never both.
-// Default session per agent: <mailbox>/routes.json, e.g. {"claude": "my-session"}; else most recently active.
+// Default session per agent: <mailbox>/routes.json, e.g. {"claude": "my-session"}; else the most recently active
+// session in the sender's project (same working directory, or one inside the other); else the most recently active.
 // Apart from Claude Code's inbox socket, these are undocumented CLI internals, so an update can break a route; failures fall back to the inbox.
 const fs = require('fs');
 const os = require('os');
@@ -24,9 +25,17 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { retu
 const routes = () => { try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'routes.json'), 'utf8')); } catch { return {}; } };
 const readJson = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
 
-function pick(list, want, match) {
+// True when two working directories are the same project: equal, or one inside the other.
+function sameProject(a, b) {
+  if (!a || !b) return false;
+  const x = path.resolve(a), y = path.resolve(b);
+  return x === y || x.startsWith(y + path.sep) || y.startsWith(x + path.sep);
+}
+
+function pick(list, want, match, cwd) {
   if (want) return list.find((s) => match(s, want));
-  return list.sort((a, b) => b.t - a.t)[0];
+  const recent = list.sort((a, b) => b.t - a.t);
+  return recent.find((s) => sameProject(s.cwd, cwd)) || recent[0];
 }
 
 function render(m) {
@@ -79,7 +88,7 @@ async function codexActiveTurn(s, threadId) {
 }
 
 // Returns a target with push()/close(), or null when no loaded thread matches.
-async function codexTarget(want) {
+async function codexTarget(want, cwd) {
   const { session } = require('./codex-ws.js');
   let s;
   try { s = await session(); } catch { return null; } // no codex daemon running: nobody to push to
@@ -93,7 +102,7 @@ async function codexTarget(want) {
       const t = r.result?.thread;
       if (t && !t.ephemeral) threads.push({ ...t, t: t.updatedAt || 0 });
     }
-    const th = pick(threads, want, (t, w) => t.id.startsWith(w));
+    const th = pick(threads, want, (t, w) => t.id.startsWith(w), cwd);
     if (!th) { s.close(); return null; }
     return {
       close: s.close,
@@ -143,14 +152,14 @@ function agyPush(sess, m) {
   });
 }
 
-async function target(kind, want) {
+async function target(kind, want, cwd) {
   if (kind === 'claude') {
-    const s = pick(claudeSessions(), want, (x, w) => x.name === w || x.sessionId?.startsWith(w));
+    const s = pick(claudeSessions(), want, (x, w) => x.name === w || x.sessionId?.startsWith(w), cwd);
     return s && { push: (m) => claudePush(s, m) };
   }
-  if (kind === 'codex') return codexTarget(want);
+  if (kind === 'codex') return codexTarget(want, cwd);
   if (kind === 'gemini') {
-    const s = pick(agySessions(), want, (x, w) => x.conversationId.startsWith(w));
+    const s = pick(agySessions(), want, (x, w) => x.conversationId.startsWith(w), cwd);
     return s && { push: (m) => agyPush(s, m) };
   }
   return null;
@@ -162,7 +171,7 @@ async function deliver(name, file) {
   const want = rest.join('.') || routes()[name] || routes()[kind];
   const m = readJson(file);
   if (!m) return;
-  const t = await target(kind, want);
+  const t = await target(kind, want, m.cwd);
   if (!t) return log(`${m.id} -> ${name}: no live session, left in inbox`);
   const claimed = `${file}.pushing`;
   try {
