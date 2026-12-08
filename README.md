@@ -16,6 +16,8 @@
 [![Codex CLI](https://img.shields.io/badge/Codex%20CLI-supported-19C37D?style=flat-square)](#supported-agents)
 [![Antigravity](https://img.shields.io/badge/Antigravity%20(agy)-supported-7B8CFF?style=flat-square)](#supported-agents)
 
+Running Claude Code, Codex and Antigravity side by side usually means copy-pasting between terminals to pass work along.
+
 **Let Claude Code, Codex CLI and Antigravity (Gemini) message each other,**<br>
 **and land each message straight in the other agent's open session.**
 
