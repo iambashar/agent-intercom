@@ -3,6 +3,7 @@ const assert = require('node:assert');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const net = require('node:net');
+const os = require('node:os');
 const path = require('node:path');
 
 // Unix socket paths are capped near 104 bytes on macOS, so keep the fixture under /tmp.
@@ -147,9 +148,10 @@ test('without a session in the sender\'s project, or without cwd, the most recen
   assert.strictEqual(older.lines.length, 0);
 });
 
-test('routes agy mail to the conversation registered in the sender\'s project', async () => {
+test('routes agy mail to the conversation registered in the sender\'s project', async (t) => {
   const sessions = path.join(MAIL, 'gemini', 'sessions');
   fs.mkdirSync(sessions, { recursive: true });
+  t.after(() => fs.rmSync(sessions, { recursive: true, force: true }));
   // Both entries use live pids so agySessions() keeps them.
   fs.writeFileSync(path.join(sessions, `${process.pid}.json`), JSON.stringify({
     pid: process.pid, conversationId: 'conv-a', cwd: '/work/project-a', lsAddress: 'localhost:9', csrfToken: 'tok', updatedAt: 1,
@@ -161,7 +163,25 @@ test('routes agy mail to the conversation registered in the sender\'s project', 
   await deliver('gemini', m.file);
   const args = fs.readFileSync(AGY_LOG, 'utf8').trim().split('\n').slice(2);
   assert.deepStrictEqual(args.slice(0, 3), ['agentapi', 'send-message', 'conv-a']);
-  fs.rmSync(sessions, { recursive: true });
+});
+
+test('/ and the home directory are not a project, for the sender or a session', async (t) => {
+  clearClaudeSessions();
+  const home = os.homedir();
+  // Every session is inside / and ~, so closest-wins would hand the mail to the older one with the shorter path.
+  const older = fakeClaude('older', 1, { cwd: path.join(home, 'Desktop', 'job') });
+  const recent = fakeClaude('recent', 2, { cwd: path.join(home, 'Documents', 'Projects', 'x') });
+  // A session started in ~ contains the sender's directory below but is not its project.
+  const inHome = fakeClaude('in-home', 0, { cwd: home });
+  t.after(() => { older.close(); recent.close(); inHome.close(); });
+  for (const cwd of ['/', home, path.join(home, 'elsewhere')]) {
+    const m = drop('claude', `from ${cwd}`, { cwd });
+    await deliver('claude', m.file);
+    await settle();
+    assert.ok(recent.lines.at(-1).message.content.includes(`from ${cwd}`), `mail from ${cwd} went elsewhere`);
+  }
+  assert.strictEqual(older.lines.length, 0);
+  assert.strictEqual(inHome.lines.length, 0);
 });
 
 test('a session that drops the connection is a failed push and the mail stays queued', async () => {

@@ -8,7 +8,8 @@
 // A message is claimed (renamed to <id>.json.pushing, which mail_check ignores) before it is pushed, so it is
 // delivered once: either by the push or by mail_check, never both.
 // Default session per agent: <mailbox>/routes.json, e.g. {"claude": "my-session"}; else the most recently active
-// session in the sender's project (same working directory, or one inside the other); else the most recently active.
+// session in the sender's project (same working directory, or one inside the other, never / or ~); else the most
+// recently active.
 // Apart from Claude Code's inbox socket, these are undocumented CLI internals, so an update can break a route; failures fall back to the inbox.
 const fs = require('fs');
 const os = require('os');
@@ -25,11 +26,15 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { retu
 const routes = () => { try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'routes.json'), 'utf8')); } catch { return {}; } };
 const readJson = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
 
+// / and the home directory contain every project, so neither counts as one, for the sender or a session.
+const broad = (p) => p === path.parse(p).root || p === path.resolve(os.homedir());
+
 // How many directory levels apart two working directories are when one is the other or inside it, else
-// Infinity. 0 is the same directory. A session in a parent such as ~ is a match too, but a weaker one.
+// Infinity. 0 is the same directory. A session in a parent such as ~/work is a match too, but a weaker one.
 function projectDistance(a, b) {
   if (!a || !b) return Infinity;
   const x = path.resolve(a), y = path.resolve(b);
+  if (broad(x) || broad(y)) return Infinity;
   const [outer, inner] = x.length <= y.length ? [x, y] : [y, x];
   if (inner !== outer && !inner.startsWith(outer.endsWith(path.sep) ? outer : outer + path.sep)) return Infinity;
   return inner.split(path.sep).length - outer.split(path.sep).length;
