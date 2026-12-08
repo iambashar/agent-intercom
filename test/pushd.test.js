@@ -3,6 +3,7 @@ const assert = require('node:assert');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const net = require('node:net');
+const os = require('node:os');
 const path = require('node:path');
 
 // Unix socket paths are capped near 104 bytes on macOS, so keep the fixture under /tmp.
@@ -25,17 +26,17 @@ process.env.CODEX_DAEMON_DIR = path.join(tmp, 'no-codex-daemon');
 const { deliver, scan, recoverClaims } = require('../pushd.js');
 const { codexDaemon } = require('./fake-codex.js');
 
-function drop(to, body) {
+function drop(to, body, { cwd } = {}) {
   const id = `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
   const dir = path.join(MAIL, to, 'inbox');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${id}.json`);
-  fs.writeFileSync(file, JSON.stringify({ id, from: 'tester', to, body, reply_to: null, sent: new Date().toISOString() }));
+  fs.writeFileSync(file, JSON.stringify({ id, from: 'tester', to, body, reply_to: null, sent: new Date().toISOString(), cwd }));
   return { id, file, read: path.join(MAIL, to, 'read', `${id}.json`) };
 }
 
 // A fake Claude Code session: registry entry, key file and a socket that records each JSON line it gets.
-function fakeClaude(name, updatedAt, { hangUp = false } = {}) {
+function fakeClaude(name, updatedAt, { hangUp = false, cwd } = {}) {
   const sock = path.join(tmp, `${name}.sock`);
   const token = crypto.randomBytes(16).toString('hex');
   const lines = [];
@@ -49,7 +50,7 @@ function fakeClaude(name, updatedAt, { hangUp = false } = {}) {
     });
   }).listen(sock);
   const pid = process.pid;
-  const reg = { pid, sessionId: crypto.randomUUID(), name, messagingSocketPath: sock, statusUpdatedAt: updatedAt };
+  const reg = { pid, sessionId: crypto.randomUUID(), name, cwd, messagingSocketPath: sock, statusUpdatedAt: updatedAt };
   // Registry files are keyed by pid, so each fake session gets its own sessions dir entry name via a fake pid file.
   const fakePid = pid + Math.floor(Math.random() * 1000) + 1;
   const hash = crypto.createHash('sha256').update(path.resolve(sock)).digest('hex');
@@ -96,6 +97,91 @@ test('pushes mail into a registered agy session with agentapi', async () => {
   assert.deepStrictEqual(args.slice(0, 3), ['agentapi', 'send-message', 'conv-123']);
   assert.ok(fs.existsSync(m.read));
   fs.rmSync(sessions, { recursive: true });
+});
+
+// Start a routing test from an empty Claude Code session registry.
+function clearClaudeSessions() {
+  fs.rmSync(path.join(CLAUDE, 'sessions'), { recursive: true, force: true });
+  fs.mkdirSync(path.join(CLAUDE, 'sessions'));
+}
+
+test('prefers a session in the sender\'s project over a more recent one elsewhere', async (t) => {
+  clearClaudeSessions();
+  const mine = fakeClaude('mine', 1, { cwd: '/work/project-a' });
+  const other = fakeClaude('other', 2, { cwd: '/work/project-b' });
+  t.after(() => { mine.close(); other.close(); }); // also on a failed assertion, so the run doesn't hang
+  // The sender works in a subdirectory of project A: still the same project.
+  const m = drop('claude', 'for project a', { cwd: '/work/project-a/sub' });
+  await deliver('claude', m.file);
+  await settle();
+  assert.strictEqual(other.lines.length, 0);
+  assert.match(mine.lines[1].message.content, /for project a/);
+});
+
+test('a session in a parent directory loses to one closer to the sender', async (t) => {
+  clearClaudeSessions();
+  const mine = fakeClaude('mine', 1, { cwd: '/work/project-a' });
+  // A session started in a parent such as ~ contains every project and is the most recent here.
+  const home = fakeClaude('home', 3, { cwd: '/work' });
+  t.after(() => { mine.close(); home.close(); });
+  const m = drop('claude', 'closest wins', { cwd: '/work/project-a' });
+  await deliver('claude', m.file);
+  await settle();
+  assert.strictEqual(home.lines.length, 0);
+  assert.match(mine.lines[1].message.content, /closest wins/);
+});
+
+test('without a session in the sender\'s project, or without cwd, the most recent session gets the mail', async (t) => {
+  clearClaudeSessions();
+  const older = fakeClaude('older', 1, { cwd: '/work/project-a' });
+  const recent = fakeClaude('recent', 2, { cwd: '/work/project-b' });
+  t.after(() => { older.close(); recent.close(); });
+  const m = drop('claude', 'from elsewhere', { cwd: '/work/project-c' });
+  await deliver('claude', m.file);
+  await settle();
+  assert.match(recent.lines[1].message.content, /from elsewhere/);
+  // Mail from an older sender carries no cwd and keeps the old rule.
+  const m2 = drop('claude', 'no cwd');
+  await deliver('claude', m2.file);
+  await settle();
+  assert.match(recent.lines.at(-1).message.content, /no cwd/);
+  assert.strictEqual(older.lines.length, 0);
+});
+
+test('routes agy mail to the conversation registered in the sender\'s project', async (t) => {
+  const sessions = path.join(MAIL, 'gemini', 'sessions');
+  fs.mkdirSync(sessions, { recursive: true });
+  t.after(() => fs.rmSync(sessions, { recursive: true, force: true }));
+  // Both entries use live pids so agySessions() keeps them.
+  fs.writeFileSync(path.join(sessions, `${process.pid}.json`), JSON.stringify({
+    pid: process.pid, conversationId: 'conv-a', cwd: '/work/project-a', lsAddress: 'localhost:9', csrfToken: 'tok', updatedAt: 1,
+  }));
+  fs.writeFileSync(path.join(sessions, `${process.ppid}.json`), JSON.stringify({
+    pid: process.ppid, conversationId: 'conv-b', cwd: '/work/project-b', lsAddress: 'localhost:9', csrfToken: 'tok', updatedAt: 2,
+  }));
+  const m = drop('gemini', 'for project a', { cwd: '/work/project-a' });
+  await deliver('gemini', m.file);
+  const args = fs.readFileSync(AGY_LOG, 'utf8').trim().split('\n').slice(2);
+  assert.deepStrictEqual(args.slice(0, 3), ['agentapi', 'send-message', 'conv-a']);
+});
+
+test('/ and the home directory are not a project, for the sender or a session', async (t) => {
+  clearClaudeSessions();
+  const home = os.homedir();
+  // Every session is inside / and ~, so closest-wins would hand the mail to the older one with the shorter path.
+  const older = fakeClaude('older', 1, { cwd: path.join(home, 'Desktop', 'job') });
+  const recent = fakeClaude('recent', 2, { cwd: path.join(home, 'Documents', 'Projects', 'x') });
+  // A session started in ~ contains the sender's directory below but is not its project.
+  const inHome = fakeClaude('in-home', 0, { cwd: home });
+  t.after(() => { older.close(); recent.close(); inHome.close(); });
+  for (const cwd of ['/', home, path.join(home, 'elsewhere')]) {
+    const m = drop('claude', `from ${cwd}`, { cwd });
+    await deliver('claude', m.file);
+    await settle();
+    assert.ok(recent.lines.at(-1).message.content.includes(`from ${cwd}`), `mail from ${cwd} went elsewhere`);
+  }
+  assert.strictEqual(older.lines.length, 0);
+  assert.strictEqual(inHome.lines.length, 0);
 });
 
 test('a session that drops the connection is a failed push and the mail stays queued', async () => {

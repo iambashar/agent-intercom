@@ -138,7 +138,7 @@ sequenceDiagram
 
 - **Delivered once.** The daemon renames a message before pushing it, and `mail_check` renames before reading. Whoever wins the rename delivers it.
 - **Fails safe.** A failed push puts the file back in the inbox and retries after 30 s. If no session is open, the message waits for `mail_check`.
-- **Addressing.** Pick a session with `claude.<session-name>`, `codex.<thread-id-prefix>` or `gemini.<conversation-prefix>`. Otherwise the most recently active session gets it, or the one named in `~/.agent-mail/routes.json`:
+- **Addressing.** Pick a session with `claude.<session-name>`, `codex.<thread-id-prefix>` or `gemini.<conversation-prefix>`. Otherwise the one named in `~/.agent-mail/routes.json` gets it, then the session closest to the sender's project (same working directory, or one inside the other, but never `/` or `~`), then the most recently active session anywhere:
 
   ```json
   { "claude": "api-server", "codex": "019f018a" }

@@ -63,9 +63,11 @@ agy reads hooks at startup, so sessions that were already open when you installe
 
 | Address | Picks |
 | --- | --- |
-| `claude` | `routes.json["claude"]` if set, else the most recently active session |
+| `claude` | `routes.json["claude"]` if set, else the most recently active session in the sender's project, else the most recently active session |
 | `claude.<name>` | the session with that name (or session id prefix) |
-| `codex` / `codex.<prefix>` | loaded thread with that id prefix, else the most recently updated |
-| `gemini` / `gemini.<prefix>` | registered conversation with that id prefix, else the most recent |
+| `codex` / `codex.<prefix>` | loaded thread with that id prefix, else the most recently updated in the sender's project, else the most recently updated |
+| `gemini` / `gemini.<prefix>` | registered conversation with that id prefix, else the most recent in the sender's project, else the most recent |
 
 `routes.json` lives in the mailbox root, for example `~/.agent-mail/routes.json`.
+
+The sender's project is the working directory its MCP server runs in, which `mail_send` stores as `cwd` in each message. A session belongs to it when its working directory (`cwd` in Claude Code's session registry, the registered `cwd` for agy, the thread's `cwd` for Codex) is the same directory, or one is inside the other. `/` and the home directory contain every project, so neither counts as one, whether the sender or the session runs there. The closest session wins (the same directory first, then the fewest levels apart), and the most recently active one breaks a tie.
