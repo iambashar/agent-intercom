@@ -22,12 +22,24 @@ while [ "${p:-1}" -gt 1 ]; do
 done
 
 if [ -n "$ANTIGRAVITY_CSRF_TOKEN" ] && [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && [ -n "$agy_pid" ]; then
-  PID=$agy_pid CWD=$PWD python3 -c 'import json,os,time
+  session_name=${1:-${AGENT_MAIL_SESSION_NAME:-}}
+  if [ -z "$session_name" ]; then
+    dir=$PWD
+    if common=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
+      dir=$(dirname "$common")
+    fi
+    if [ "$dir" != "$HOME" ] && [ "$dir" != "/" ]; then
+      session_name=$(basename "$dir" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_-]+/-/g; s/^-+//; s/-+$//')
+    fi
+  fi
+  PID=$agy_pid CWD=$PWD SESSION_NAME=$session_name python3 -c 'import json,os,time
 e=os.environ
-print(json.dumps({"pid":int(e["PID"]),"conversationId":e["ANTIGRAVITY_CONVERSATION_ID"],"cwd":e["CWD"],
-"lsAddress":e["ANTIGRAVITY_LS_ADDRESS"],"csrfToken":e["ANTIGRAVITY_CSRF_TOKEN"],"updatedAt":int(time.time()*1000)}))' \
+rec={"pid":int(e["PID"]),"conversationId":e["ANTIGRAVITY_CONVERSATION_ID"],"cwd":e["CWD"],
+"lsAddress":e["ANTIGRAVITY_LS_ADDRESS"],"csrfToken":e["ANTIGRAVITY_CSRF_TOKEN"],"updatedAt":int(time.time()*1000)}
+if e.get("SESSION_NAME"): rec["name"]=e["SESSION_NAME"]
+print(json.dumps(rec))' \
     > "$d/$agy_pid.json.tmp" && mv "$d/$agy_pid.json.tmp" "$d/$agy_pid.json"
-  echo "registered agy pid $agy_pid conversation $ANTIGRAVITY_CONVERSATION_ID for agent-intercom push"
+  echo "registered agy pid $agy_pid conversation $ANTIGRAVITY_CONVERSATION_ID${session_name:+ name $session_name} for agent-intercom push"
   exit 0
 fi
 
