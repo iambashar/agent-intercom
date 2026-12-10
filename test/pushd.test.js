@@ -170,6 +170,13 @@ test('routes agy mail to the conversation registered in the sender\'s project', 
   const args2 = fs.readFileSync(AGY_LOG, 'utf8').trim().split('\n').slice(2);
   assert.deepStrictEqual(args2.slice(0, 3), ['agentapi', 'send-message', 'conv-a']);
   assert.ok(fs.existsSync(m2.read));
+
+  // Conversation id prefix addressing still works alongside session names.
+  const m3 = drop('gemini.conv-b', 'by prefix', { cwd: '/work/project-a' });
+  await deliver('gemini.conv-b', m3.file);
+  const args3 = fs.readFileSync(AGY_LOG, 'utf8').trim().split('\n').slice(2);
+  assert.deepStrictEqual(args3.slice(0, 3), ['agentapi', 'send-message', 'conv-b']);
+  assert.ok(fs.existsSync(m3.read));
 });
 
 test('/ and the home directory are not a project, for the sender or a session', async (t) => {
