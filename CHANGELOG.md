@@ -4,6 +4,9 @@ All notable changes to this project. Versions follow [semver](https://semver.org
 
 ## [Unreleased]
 
+### Fixed
+- `agy-register.sh` works inside agy's sandbox. macOS installs `/bin/ps` setuid root, which the sandbox refuses to run, so the script found no agy pid, fell into hook mode and hung waiting on stdin. It now walks the process tree with libproc (`proc_pidinfo`) through `python3`, falls back to `ps` where libproc is missing, and exits with an error instead of hanging if it still finds no agy pid while `ANTIGRAVITY_CSRF_TOKEN` is set.
+
 ### Changed
 - An address without a session (`claude`, `codex`, `gemini`) now prefers a session in the sender's project: one whose working directory is the sender's, or contains it, or lies inside it. The closest one wins, so a session started in a parent directory doesn't take mail meant for a session in the project itself. `/` and the home directory never count as a project, for the sender or a session. With several projects open, a reply no longer lands in whichever session of another project was active last. `mail_send` records the sender's working directory as `cwd` in each message. Without a session in the sender's project, or for mail from an older sender without `cwd`, the most recently active session gets it as before. `routes.json` and explicit `<name>.<session>` addresses still take precedence.
 
