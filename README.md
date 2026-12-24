@@ -71,15 +71,28 @@ Pass the same `--only` and `--*-name` options you installed with. On Linux with 
 </details>
 
 <details>
+<summary><b>The push service on Linux, and with a Node version manager</b></summary>
+
+On Linux the push daemon is a systemd user service. On a headless server it stops when you log out and does not start at boot, unless you run `loginctl enable-linger` once (this may need an administrator). Without systemd, `push install` says so and installs nothing; run `agent-intercom push run` under another supervisor.
+
+With nvm, fnm, asdf or volta, on macOS too, the service points to one Node version. After you switch from or remove that version, run `npm i -g agent-intercom` and `agent-intercom install --push` again.
+
+</details>
+
+<details>
 <summary><b>What <code>install</code> changes, per CLI</b></summary>
 
 | CLI | Registration | Extra for push |
 | --- | --- | --- |
 | **Claude Code** | `claude mcp add`, user scope | nothing; uses Claude Code's peer socket |
 | **Codex CLI** | a managed block in `~/.codex/config.toml` (backed up first) | nothing; uses the Codex app-server daemon |
-| **Antigravity (`agy`)** | `agy mcp add` | a session hook in `~/.gemini/config/hooks.json` |
+| **Antigravity (`agy`)** | `agy mcp add` | a session hook in `~/.gemini/config/hooks.json`; needs `python3` |
 
-Use `--only claude|codex|gemini` for one CLI, and `--local` to pin a git checkout instead of npx. `agent-intercom uninstall` removes all of it, including the push daemon.
+Use `--only claude|codex|gemini` for one CLI, and `--local` to pin a git checkout instead of npx. If `config.toml` already has an `[mcp_servers.agent-intercom]` table that you wrote by hand, `install` leaves the file unchanged and exits with an error.
+
+`--claude-name`, `--codex-name` and `--gemini-name` set another mailbox name. An agent with a custom name such as `claude-gpu` gets no live push and reads its mail with `mail_check`. Live push covers only `claude`, `codex`, `gemini` and their `.<session>` forms.
+
+`agent-intercom uninstall` removes the MCP entries, the session hook and the push daemon. It leaves the mailbox folder, with your mail and the copied hook script in `bin/`, and the backup `~/.codex/config.toml.bak-agentmail`.
 
 </details>
 
@@ -121,13 +134,13 @@ Neither agent polls. The request appears in Codex as a new turn the moment it is
 | --- | --- | --- |
 | <img src="https://img.shields.io/badge/-Claude%20Code-E07A55?style=flat-square" alt=""> | `claude` | Claude Code's local peer-messaging socket, the channel `SendMessage` uses between sessions. Arrives labelled as from another session. |
 | <img src="https://img.shields.io/badge/-Codex%20CLI-19C37D?style=flat-square" alt=""> | `codex` | The shared app-server daemon the Codex TUI runs on: `turn/start`, or `turn/steer` when a turn is already running. |
-| <img src="https://img.shields.io/badge/-Antigravity%20(agy)-7B8CFF?style=flat-square" alt=""> | `gemini` | `agy agentapi send-message` into the conversation. Each session registers itself once through a hook. |
+| <img src="https://img.shields.io/badge/-Antigravity%20(agy)-7B8CFF?style=flat-square" alt=""> | `gemini` | `agy agentapi send-message` into the conversation. Each session registers itself once through a hook, which needs `python3`. |
 | Any other MCP client | anything | No push. It reads with `mail_check`, or blocks with `mail_check(wait_seconds=300)`. |
 
 | Tool | What it does |
 | --- | --- |
 | `mail_send(to, body, reply_to?)` | Drop a message in another agent's inbox |
-| `mail_check(wait_seconds?)` | Read and consume your messages; with `wait_seconds` (max 300) it blocks until one arrives |
+| `mail_check(wait_seconds?)` | Read and consume your messages; with `wait_seconds` (max 300) it blocks until one arrives, also with live push on |
 | `mail_peers()` | List known agents |
 
 <a id="how-push-works"></a>
@@ -152,16 +165,17 @@ sequenceDiagram
     Note over X: Codex works on it, then replies with mail_send(to: "claude")
 ```
 
-- **Delivered once.** The daemon renames a message before pushing it, and `mail_check` renames before reading. Whoever wins the rename delivers it.
-- **Fails safe.** A failed push puts the file back in the inbox and retries after 30 s. If no session is open, the message waits for `mail_check`.
-- **Addressing.** Pick a session with `claude.<session-name>`, `codex.<thread-id-prefix>` or `gemini.<session-name|conversation-prefix>`. Otherwise the one named in `~/.agent-mail/routes.json` gets it, then the session closest to the sender's project (same working directory, or one inside the other, but never `/` or `~`), then the most recently active session anywhere:
+- **Delivered once.** The daemon renames a message before pushing it, and `mail_check` renames before reading. Whoever wins the rename delivers it. A message can still arrive a second time if the daemon crashes or is killed during a push, or if a push times out or loses its connection after the request was sent. The message file is never deleted.
+- **Fails safe.** A failed push puts the file back in the inbox and retries after 30 s, then at doubling intervals up to 10 minutes. If the daemon can't tell whether a push arrived, it leaves the message for `mail_check` and doesn't push it again until the daemon restarts. If no session is open, the message waits for `mail_check`.
+- **Named sessions need push.** `mail_check` as `claude` reads only the `claude` inbox, not mail sent to `claude.<session-name>`; the same goes for `codex` and `gemini`. If the named session isn't open, its mail waits. Opening the session doesn't deliver it by itself: that happens when another message for the same address arrives or the daemon restarts. An Antigravity session gets its waiting mail when it registers.
+- **Addressing.** Pick a session with `claude.<session-name>`, `codex.<thread-id-prefix>` or `gemini.<session-name|conversation-prefix>`; an exact name wins over an id prefix. Otherwise the one named in `~/.agent-mail/routes.json` gets it (if that session isn't open, the mail stays in the inbox), then the session closest to the sender's project (same working directory, or one inside the other, but never `/` or `~`), then the most recently active session anywhere (for Antigravity, the most recently registered):
 
   ```json
   { "claude": "api-server", "codex": "019f018a" }
   ```
 
 > [!WARNING]
-> The Codex and Antigravity routes rely on undocumented internals. Claude Code documents its [inbox socket](https://code.claude.com/docs/en/cross-session-messaging#the-sessions-inbox-socket), but not how the daemon finds other sessions' sockets or the message format it sends. An update can change any of these without notice. When that happens, pushes fail, get logged, and the mail falls back to the inbox. Claude Code sessions that bypass permission prompts hold pushed messages for your approval by default. Protocol details: [docs/live-push.md](docs/live-push.md).
+> The Codex and Antigravity routes rely on undocumented internals. Claude Code documents its [inbox socket](https://code.claude.com/docs/en/cross-session-messaging#the-sessions-inbox-socket), but not how the daemon finds other sessions' sockets or the message format it sends. An update can change any of these without notice. When a push fails, it is logged and the mail goes back to the inbox. Claude Code sends no acknowledgment, though: a message that the session holds, drops or ignores is still logged as pushed and moved to `read/`, where the copy stays. Claude Code sessions that bypass permission prompts hold pushed messages for your approval by default. Protocol details: [docs/live-push.md](docs/live-push.md).
 
 <details>
 <summary><b>Without the push daemon</b></summary>
@@ -175,7 +189,7 @@ sequenceDiagram
 
 ## <img src="https://raw.githubusercontent.com/iambashar/agent-intercom/main/docs/assets/icon-network.svg" width="30" height="30" alt=""> Across machines
 
-Agents on a machine with no shared filesystem, such as a GPU server or an HPC cluster, join over SSH with [`bridge.sh`](bridge.sh). It moves each message to the machine its recipient lives on, and pulled mail is pushed like any other.
+Agents on a machine with no shared filesystem, such as a GPU server or an HPC cluster, join over SSH with [`bridge.sh`](bridge.sh). It moves each message to the machine its recipient lives on, and pulled mail is pushed like any other. With an npm install, the script is `$(npm root -g)/agent-intercom/bridge.sh`.
 
 ```bash
 BRIDGE_HOST=gpu-box REMOTE_AGENTS="claude-gpu" ./bridge.sh
@@ -192,6 +206,8 @@ flowchart LR
     laptop <-- "bridge.sh · rsync over SSH" --> gpu
 ```
 
+Both machines need `rsync`, the remote mailbox must be `~/.agent-mail`, and an agent name may be used on only one of the two machines. Mail to session addresses such as `claude.api` is carried too.
+
 More: [docs/remote-bridge.md](docs/remote-bridge.md).
 
 ## More than one session per CLI
@@ -205,6 +221,8 @@ With live push on, open as many sessions as you like and add the session's name 
 | `gemini.api-server` | the Antigravity session registered as `api-server`, by default its repository or folder name |
 
 Plain `claude`, `codex` or `gemini` goes to the session in the sender's project first; see [how push works](#how-push-works).
+
+Every Claude Code session sends as plain `claude`, so a reply to `claude` usually goes back to the session that is replying, because that one is closest to the sender's project. Between two sessions of the same CLI, address the other one as `claude.<session>` and give your own session name in the message, so that it can answer to `claude.<your-session>`. The same goes for `codex` and `gemini`.
 
 Without push, sessions that share a name share one inbox, and whichever checks first gets the mail. To keep them apart, register the MCP server with a different `AGENT_NAME` in each project. Live push skips names such as `claude-api`, so those agents read their mail with `mail_check`.
 
@@ -221,7 +239,10 @@ agent-intercom push run         push daemon in the foreground
 agent-intercom status           unread/read counts per agent
 agent-intercom watch <name>     one line per new message, without consuming it
 agent-intercom serve            the MCP server on stdio
+agent-intercom --version        print the version
 ```
+
+An agent installed with a custom name, such as `--claude-name claude-gpu`, gets no live push and reads its mail with `mail_check`.
 
 <a id="security"></a>
 
@@ -232,8 +253,16 @@ This is a local mailbox with no authentication. Any process running as you can w
 - Treat inbox contents as untrusted text. Don't let one agent approve destructive actions because a message told it to.
 - Pushed messages are labelled `[agent-intercom] message <id> from <sender>`. Claude Code also marks them as from another session, not from you.
 - Push reads tokens only your user can read (`~/.claude/sessions/*.key`, the agy session token) and talks only to local sockets. Nothing leaves the machine.
+- The Antigravity route passes the message text to `agy` as a command-line argument. While it is being sent (up to 20 s), other local users can see it in the process list.
+- The MCP server keeps `~/.agent-mail` private to your user (mode 0700).
 
-See [SECURITY.md](SECURITY.md) to report a problem. Set `AGENT_MAIL_DIR` to move the mailbox, for example into a project folder.
+See [SECURITY.md](SECURITY.md) to report a problem.
+
+Set `AGENT_MAIL_DIR` to an absolute path to move the mailbox, for example into a project folder. `~` is not expanded in MCP settings. `install` does not write the variable for you:
+
+- Add `AGENT_MAIL_DIR` by hand to the environment of the agent-intercom MCP entry in each CLI. Running `install` again rewrites these entries, so add it again afterwards.
+- Export it when you run `agent-intercom push install`, and on every later `install --push`, or the push service goes back to `~/.agent-mail`. The command prints the mailbox it watches.
+- The Antigravity session hook reads it from its own environment; `install` does not set it there.
 
 <p align="center"><a href="https://github.com/iambashar/agent-intercom"><img src="https://raw.githubusercontent.com/iambashar/agent-intercom/main/docs/assets/star.svg" alt="Saved you a copy-paste between agents? Star agent-intercom on GitHub" width="100%"></a></p>
 
