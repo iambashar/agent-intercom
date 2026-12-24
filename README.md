@@ -92,7 +92,7 @@ Use `--only claude|codex|gemini` for one CLI, and `--local` to pin a git checkou
 
 `--claude-name`, `--codex-name` and `--gemini-name` set another mailbox name. An agent with a custom name such as `claude-gpu` gets no live push and reads its mail with `mail_check`. Live push covers only `claude`, `codex`, `gemini` and their `.<session>` forms.
 
-`agent-intercom uninstall` removes the MCP entries, the session hook and the push daemon. It leaves the mailbox folder, with your mail and the copied hook script in `bin/`, and the backup `~/.codex/config.toml.bak-agentmail`.
+`agent-intercom uninstall` removes the MCP entries, the session hook and the push daemon. It leaves the mailbox folder, with your mail and the copied hook script in `bin/`, the backup `~/.codex/config.toml.bak-agentmail`, and on macOS the log `~/Library/Logs/agent-intercom-pushd.log`.
 
 </details>
 
