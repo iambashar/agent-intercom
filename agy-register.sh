@@ -12,14 +12,47 @@ mkdir -p "$d"
 umask 077
 
 # Walk up the process tree to the agy process that owns this session.
-p=$$
-agy_pid=""
-while [ "${p:-1}" -gt 1 ]; do
-  case "$(ps -o comm= -p "$p" 2>/dev/null)" in
-    *agy) agy_pid=$p; break ;;
-  esac
-  p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
-done
+# /bin/ps is setuid root on macOS, so agy's sandbox refuses to run it; ask libproc
+# directly (no privileges needed) and fall back to ps where libproc is missing.
+agy_pid=$(python3 - "$$" <<'PY' 2>/dev/null
+import ctypes, sys
+try:
+    lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+except OSError:
+    sys.exit(1)
+buf = ctypes.create_string_buffer(136)  # struct proc_bsdinfo
+p = int(sys.argv[1])
+while p > 1:
+    if lib.proc_pidinfo(p, 3, ctypes.c_uint64(0), buf, 136) < 136:  # PROC_PIDTBSDINFO
+        sys.exit(1)
+    comm = buf.raw[48:64].split(b"\0")[0].decode(errors="replace")
+    if comm.endswith("agy"):
+        print(p)
+        sys.exit(0)
+    p = int.from_bytes(buf.raw[16:20], "little")  # pbi_ppid
+PY
+)
+if [ -z "$agy_pid" ]; then
+  p=$$
+  while [ "${p:-1}" -gt 1 ]; do
+    case "$(ps -o comm= -p "$p" 2>/dev/null)" in
+      *agy) agy_pid=$p; break ;;
+    esac
+    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+  done
+fi
+
+# From run_command the token is set: never fall through to hook mode, which reads stdin and would hang.
+if [ -n "$ANTIGRAVITY_CSRF_TOKEN" ]; then
+  if [ -z "$agy_pid" ]; then
+    echo "agy-register: could not find the agy process above pid $$" >&2
+    exit 1
+  fi
+  if [ -z "$ANTIGRAVITY_CONVERSATION_ID" ] || [ -z "$ANTIGRAVITY_LS_ADDRESS" ]; then
+    echo "agy-register: ANTIGRAVITY_CONVERSATION_ID or ANTIGRAVITY_LS_ADDRESS is not set" >&2
+    exit 1
+  fi
+fi
 
 if [ -n "$ANTIGRAVITY_CSRF_TOKEN" ] && [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && [ -n "$agy_pid" ]; then
   session_name=${1:-${AGENT_MAIL_SESSION_NAME:-}}
