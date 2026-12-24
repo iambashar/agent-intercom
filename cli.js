@@ -16,12 +16,47 @@ const SYSTEMD_UNIT = path.join(os.homedir(), '.config', 'systemd', 'user', 'agen
 const BEGIN = '# >>> agent-intercom (managed) >>>';
 const END = '# <<< agent-intercom (managed) <<<';
 const [cmd, ...rest] = process.argv.slice(2);
-const flag = (f) => rest.includes(f);
-const opt = (f, d) => (rest.includes(f) ? rest[rest.indexOf(f) + 1] : d);
+const NAME = /^[\w-]+(\.[\w-]+)*$/; // the same rule as server.js
+const USAGE = `agent-intercom <command>
+
+  install [--only claude|codex|gemini] [--claude-name N] [--codex-name N] [--gemini-name N] [--local] [--push]
+  uninstall        remove the MCP entries, the agy hook and the push daemon
+  push install     run the push daemon as a login service (launchd / systemd --user)
+  push uninstall
+  push run         run the push daemon in the foreground
+  status
+  watch <name>     print a line per new message (for Claude Code's Monitor)
+  serve            run the MCP server on stdio (what the clients launch)`;
+
+const die = (msg) => { console.error(msg); process.exit(1); };
+
+// Checks every install option before any step runs, so that a typo changes nothing.
+function installOptions(args) {
+  const opts = {};
+  for (let i = 0; i < args.length; i++) {
+    const eq = args[i].startsWith('--') ? args[i].indexOf('=') : -1;
+    const name = eq < 0 ? args[i] : args[i].slice(0, eq);
+    if (eq < 0 && (name === '--local' || name === '--push')) { opts[name] = true; continue; }
+    if (!['--only', '--claude-name', '--codex-name', '--gemini-name'].includes(name)) die(`install: unknown option "${args[i]}" (see agent-intercom --help)`);
+    const value = eq < 0 ? args[++i] : args[i].slice(eq + 1);
+    if (name === '--only') {
+      if (!['claude', 'codex', 'gemini'].includes(value)) die(`install: --only needs claude, codex or gemini${value ? `, not "${value}"` : ''}`);
+    } else if (!value) die(`install: ${name} needs a name after it`);
+    else if (value.startsWith('-') || !NAME.test(value)) {
+      const clean = value.replace(/[^\w.-]/g, '');
+      const hint = clean !== value && NAME.test(clean) && !clean.startsWith('-') ? `; try "${clean}"` : '';
+      die(`install: ${name} cannot be "${value}": use letters, digits, _ and -, with optional .session suffixes${hint}`);
+    }
+    opts[name] = value;
+  }
+  return opts;
+}
+const help = rest.includes('-h') || rest.includes('--help');
+const opts = cmd === 'install' && !help ? installOptions(rest) : {};
 
 // `npx agent-intercom serve` is the stable command; --local pins this checkout instead.
 function serverCommand() {
-  return flag('--local')
+  return opts['--local']
     ? { command: 'node', args: [path.join(__dirname, 'server.js')] }
     : { command: 'npx', args: ['-y', 'agent-intercom', 'serve'] };
 }
@@ -234,16 +269,16 @@ function watch(name) {
   setInterval(tick, 1000);
 }
 
-switch (cmd) {
+switch (help ? '--help' : cmd) {
   case 'serve':
     require('./server.js');
     break;
   case 'install': {
-    const only = opt('--only');
-    if (!only || only === 'claude') installClaude(opt('--claude-name', 'claude'));
-    if (!only || only === 'codex') installCodex(opt('--codex-name', 'codex'));
-    if (!only || only === 'gemini') installGemini(opt('--gemini-name', 'gemini'));
-    if (flag('--push')) pushInstall();
+    const only = opts['--only'];
+    if (!only || only === 'claude') installClaude(opts['--claude-name'] || 'claude');
+    if (!only || only === 'codex') installCodex(opts['--codex-name'] || 'codex');
+    if (!only || only === 'gemini') installGemini(opts['--gemini-name'] || 'gemini');
+    if (opts['--push']) pushInstall();
     console.log('\nWorks for you? A star helps others find it: https://github.com/iambashar/agent-intercom');
     break;
   }
@@ -263,15 +298,11 @@ switch (cmd) {
     if (!rest[0]) { console.error('usage: agent-intercom watch <name>'); process.exit(1); }
     watch(rest[0]);
     break;
+  case undefined:
+  case '-h':
+  case '--help':
+    console.log(USAGE);
+    break;
   default:
-    console.log(`agent-intercom <command>
-
-  install [--only claude|codex|gemini] [--claude-name N] [--codex-name N] [--gemini-name N] [--local] [--push]
-  uninstall        remove the MCP entries, the agy hook and the push daemon
-  push install     run the push daemon as a login service (launchd / systemd --user)
-  push uninstall
-  push run         run the push daemon in the foreground
-  status
-  watch <name>     print a line per new message (for Claude Code's Monitor)
-  serve            run the MCP server on stdio (what the clients launch)`);
+    die(USAGE);
 }

@@ -122,3 +122,62 @@ test('repeated install and uninstall do not grow config.toml', (t) => {
   assert.strictEqual(seen.size, 1);
   assert.strictEqual(s.toml().trim(), 'model = "x"');
 });
+
+test('install rejects a bad agent name before changing anything', (t) => {
+  const s = sandbox(t);
+  fs.writeFileSync(s.config, 'model = "x"\n');
+  for (const [args, says] of [
+    [['--codex-name'], /--codex-name needs a name/],
+    [['--claude-name'], /--claude-name needs a name/],
+    [['--codex-name', '--push'], /--codex-name.*"--push"/],
+    [['--gemini-name='], /--gemini-name needs a name/],
+    [['--claude-name', '..'], /--claude-name.*"\.\."/],
+    [['--claude-name', '-x'], /--claude-name.*"-x"/],
+    [['--claude-name=a/../b'], /--claude-name/],
+    [['--only', 'codex', '--claude-name', 'my agent'], /"my agent".*try "myagent"/],
+  ]) {
+    const r = s.run(['install', ...args]);
+    assert.strictEqual(r.code, 1, args.join(' '));
+    assert.match(r.err, says);
+    assert.strictEqual(r.err.trim().split('\n').length, 1);
+    assert.deepStrictEqual(s.calls(), []);
+    assert.strictEqual(s.toml(), 'model = "x"\n');
+  }
+});
+
+test('unknown input and --help run nothing', (t) => {
+  const s = sandbox(t);
+  for (const [args, code, says] of [
+    [['install', '--only', 'cluade'], 1, /--only.*"cluade"/],
+    [['install', '--only'], 1, /--only/],
+    [['install', '--only', '--push'], 1, /--only.*"--push"/],
+    [['install', '--psuh'], 1, /"--psuh"/],
+    [['install', '--push=yes'], 1, /"--push=yes"/],
+    [['install', 'claude'], 1, /"claude"/],
+    [['install', '--help'], 0, /agent-intercom <command>/],
+    [['install', '--only', 'claude', '-h'], 0, /agent-intercom <command>/],
+    [['uninstall', '--help'], 0, /agent-intercom <command>/],
+    [['push', 'install', '--help'], 0, /agent-intercom <command>/],
+    [['--help'], 0, /agent-intercom <command>/],
+    [[], 0, /agent-intercom <command>/],
+    [['instal'], 1, /agent-intercom <command>/],
+  ]) {
+    const r = s.run(args);
+    assert.strictEqual(r.code, code, args.join(' '));
+    assert.match(code ? r.err : r.out, says);
+    assert.strictEqual(code ? r.out : r.err, '');
+    assert.deepStrictEqual(s.calls(), []);
+    assert.ok(!fs.existsSync(s.config));
+  }
+});
+
+test('install accepts --option value and --option=value', (t) => {
+  for (const args of [['--only', 'claude', '--claude-name', 'claude.work'], ['--only=claude', '--claude-name=claude.work']]) {
+    const s = sandbox(t);
+    assert.strictEqual(s.run(['install', ...args]).code, 0);
+    assert.deepStrictEqual(s.calls(), [
+      'claude mcp remove -s user agent-intercom',
+      'claude mcp add -s user agent-intercom -e AGENT_NAME=claude.work -- npx -y agent-intercom serve',
+    ]);
+  }
+});
