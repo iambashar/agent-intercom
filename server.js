@@ -73,9 +73,12 @@ const TOOLS = [
 ];
 
 function send({ to, body, reply_to }) {
-  to = String(to || '').replace(/[^\w.-]/g, '');
-  if (!to || !body) throw new Error('to and body are required');
-  if (!NAME.test(to)) throw new Error(`invalid recipient "${to}": use letters, digits, _ and -, with optional .session suffixes`);
+  if (typeof to !== 'string' || !NAME.test(to.trim())) {
+    throw new Error(`invalid recipient ${JSON.stringify(to)}: names use letters, digits, _ and -, with optional .session suffixes; call mail_peers for valid names`);
+  }
+  to = to.trim();
+  if (typeof body !== 'string' || !body) throw new Error('body must be a non-empty string');
+  if (reply_to != null && typeof reply_to !== 'string') throw new Error('reply_to must be a message id (a string)');
   ensure(dir(to, 'inbox'));
   const id = `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
   // cwd: the sender's working directory (its project), so the push daemon can prefer a recipient session in

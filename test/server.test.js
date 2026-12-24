@@ -103,3 +103,26 @@ test('one bad inbox entry neither hides nor blocks the good messages', { timeout
   for (const f of ['1-null.json', '2-broken.json', '3-body.json']) assert.ok(fs.existsSync(path.join(dir, 'a', 'read', f)), f);
   assert.deepStrictEqual(fs.readdirSync(inbox), fifo ? ['0-fifo.json'] : []);
 });
+
+test('mail_send refuses bad input and writes nothing', async (t) => {
+  const dir = tmp(t);
+  const a = client(t, 'a', dir);
+  await a.rpc('ping');
+  for (const [args, why] of [
+    [{ to: 'co dex', body: 'x' }, /invalid recipient "co dex": names use .*call mail_peers/],
+    [{ to: 'claude.my session', body: 'x' }, /invalid recipient/],
+    [{ to: '@codex', body: 'x' }, /invalid recipient/],
+    [{ to: ['codex'], body: 'x' }, /invalid recipient/],
+    [{ body: 'x' }, /invalid recipient/],
+    [{ to: 'codex', body: { text: 'x' } }, /body must be/],
+    [{ to: 'codex', body: 5 }, /body must be/],
+    [{ to: 'codex', body: '' }, /body must be/],
+    [{ to: 'codex', body: 'x', reply_to: 5 }, /reply_to must be/],
+  ]) {
+    const r = await a.call('mail_send', args);
+    assert.ok(r.isError, JSON.stringify(args));
+    assert.match(r.text, why);
+  }
+  assert.deepStrictEqual(fs.readdirSync(dir), ['a']);
+  for (const reply_to of [undefined, null, '', '1-abc']) assert.match((await a.call('mail_send', { to: ' codex\n', body: 'x', reply_to })).text, /^sent \S+ to codex/);
+});
