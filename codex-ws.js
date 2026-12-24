@@ -16,7 +16,7 @@ function frame(op, payload) {
   return Buffer.concat([h, m, p]);
 }
 
-function connect(sock) {
+function connect(sock, timeoutMs = 15000) {
   return new Promise((res, rej) => {
     const c = net.createConnection(sock);
     let buf = Buffer.alloc(0), open = false, parts = null, closed = false;
@@ -24,10 +24,13 @@ function connect(sock) {
     const shut = (err) => {
       if (closed) return;
       closed = true;
+      clearTimeout(timer);
       if (!open) rej(err);
       for (const f of closers) f(err);
       c.destroy();
     };
+    // A frozen daemon still accepts connections, so waiting for the upgrade needs its own limit.
+    const timer = setTimeout(() => shut(new Error('codex daemon WebSocket upgrade timed out')), timeoutMs);
     const api = {
       send: (o) => { if (!closed) c.write(frame(1, JSON.stringify(o))); },
       on: (f) => handlers.push(f),
@@ -42,6 +45,7 @@ function connect(sock) {
         if (i < 0) return;
         if (!/^HTTP\/1\.1 101/.test(buf.slice(0, i).toString())) return shut(new Error('codex daemon refused the WebSocket upgrade'));
         open = true;
+        clearTimeout(timer);
         buf = buf.slice(i + 4);
         res(api);
       }
@@ -97,7 +101,7 @@ async function session({ sock, timeoutMs = 15000 } = {}) {
     }
     throw err;
   }
-  const ws = await connect(sock);
+  const ws = await connect(sock, timeoutMs);
   let id = 0;
   const pend = new Map();
   ws.on((m) => { const p = pend.get(m.id); if (p) { pend.delete(m.id); clearTimeout(p.timer); p.resolve(m); } });
