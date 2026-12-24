@@ -13,10 +13,9 @@ LOCAL_AGENTS=${LOCAL_AGENTS:-claude codex gemini}
 INTERVAL=${BRIDGE_INTERVAL:-3}
 LOCAL=${AGENT_MAIL_DIR:-$HOME/.agent-mail}
 # Agent names end up in remote shell commands and paths, so only allow plain names.
+valid() { case "$1" in *[!A-Za-z0-9._-]*|.*|*..*) return 1 ;; esac; }
 for a in $REMOTE_AGENTS $LOCAL_AGENTS; do
-  case "$a" in
-    *[!A-Za-z0-9._-]*|.*|*..*) echo "bridge: invalid agent name '$a'" >&2; exit 1 ;;
-  esac
+  valid "$a" || { echo "bridge: invalid agent name '$a'" >&2; exit 1; }
 done
 # ssh expands ~ in ControlPath itself, so a $HOME containing spaces cannot split this command string.
 SSH="ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ControlMaster=auto -o ControlPath=~/.ssh/cm-agent-intercom-%C -o ControlPersist=900"
@@ -28,19 +27,64 @@ ensure_remote() {
   $SSH "$HOST" "mkdir -p $dirs" 2>/dev/null
 }
 
-pass() {
-  local a n
+# Length of the longest name in list $2 that is $1 or that $1 is a session of (claude.api belongs to claude).
+owner() {
+  local x best=0
+  for x in $2; do
+    case "$1" in "$x"|"$x".*) [ ${#x} -gt $best ] && best=${#x} ;; esac
+  done
+  echo $best
+}
+
+# REMOTE_AGENTS plus their session folders here, e.g. claude-gpu.train.
+push_names() {
+  local a d names="$REMOTE_AGENTS"
   for a in $REMOTE_AGENTS; do
+    for d in "$LOCAL/$a".*/inbox; do
+      [ -d "$d" ] || continue
+      d=${d%/inbox}; d=${d##*/}
+      valid "$d" || continue
+      case " $names " in *" $d "*) continue ;; esac
+      [ "$(owner "$d" "$REMOTE_AGENTS")" -gt "$(owner "$d" "$LOCAL_AGENTS")" ] && names="$names $d"
+    done
+  done
+  echo "$names"
+}
+
+# LOCAL_AGENTS plus their session folders with mail on the remote. The folder names come from the other machine.
+# The file names are matched here, not there: zsh gives up on a pattern without a match.
+pull_names() {
+  local list d names="$LOCAL_AGENTS"
+  list=$($SSH "$HOST" "ls -d .agent-mail/*/inbox/*.json" 2>/dev/null)
+  [ $? -eq 255 ] && return 1 # ssh itself failed; ls also fails when there is no mail
+  while IFS= read -r d; do
+    case "$d" in .agent-mail/*/inbox/*) ;; *) continue ;; esac
+    d=${d#.agent-mail/}; d=${d%%/*}
+    valid "$d" || continue
+    case " $names " in *" $d "*) continue ;; esac
+    [ "$(owner "$d" "$LOCAL_AGENTS")" -gt "$(owner "$d" "$REMOTE_AGENTS")" ] && names="$names $d"
+  done <<EOF
+$list
+EOF
+  echo "$names"
+}
+
+pass() {
+  local a n names
+  for a in $(push_names); do
     mkdir -p "$LOCAL/$a/inbox" "$LOCAL/$a/read"
     [ -z "$(ls "$LOCAL/$a/inbox"/*.json 2>/dev/null)" ] && continue
     n=$(ls "$LOCAL/$a/inbox"/*.json | wc -l | tr -d ' ')
+    # rsync 3 creates only the last folder of a path.
+    case " $REMOTE_AGENTS " in *" $a "*) ;; *) $SSH "$HOST" "mkdir -p .agent-mail/$a/inbox .agent-mail/$a/read" 2>/dev/null ;; esac
     if rsync -a --remove-source-files --include='*.json' --exclude='*' -e "$SSH" "$LOCAL/$a/inbox/" "$HOST:.agent-mail/$a/inbox/"; then
       log "pushed $n message(s) -> $a@$HOST"
     else
       log "push to $a@$HOST failed (will retry)"
     fi
   done
-  for a in $LOCAL_AGENTS; do
+  names=$(pull_names) || { names=$LOCAL_AGENTS; log "listing session mail on $HOST failed (will retry)"; }
+  for a in $names; do
     mkdir -p "$LOCAL/$a/inbox" "$LOCAL/$a/read"
     local before after
     before=$(ls "$LOCAL/$a/inbox"/*.json 2>/dev/null | wc -l | tr -d ' ')
