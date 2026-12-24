@@ -31,6 +31,9 @@ for a in $LOCAL_AGENTS; do
 done
 # ssh expands ~ in ControlPath itself, so a $HOME containing spaces cannot split this command string.
 SSH="ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ControlMaster=auto -o ControlPath=~/.ssh/cm-agent-intercom-%C -o ControlPersist=900"
+RETRY=" (will retry)"
+[ "${1:-}" = once ] && RETRY=""
+failed=0
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*"; }
 
 ensure_remote() {
@@ -92,10 +95,11 @@ pass() {
     if rsync -rt --remove-source-files --include='*.json' --exclude='*' -e "$SSH" "$LOCAL/$a/inbox/" "$HOST:.agent-mail/$a/inbox/"; then
       log "pushed $n message(s) -> $a@$HOST"
     else
-      log "push to $a@$HOST failed (will retry)"
+      log "push to $a@$HOST failed$RETRY"
+      failed=1
     fi
   done
-  names=$(pull_names) || { names=$LOCAL_AGENTS; log "listing session mail on $HOST failed (will retry)"; }
+  names=$(pull_names) || { names=$LOCAL_AGENTS; log "listing session mail on $HOST failed$RETRY"; failed=1; }
   for a in $names; do
     mkdir -p "$LOCAL/$a/inbox" "$LOCAL/$a/read"
     local before after
@@ -104,13 +108,14 @@ pass() {
       after=$(ls "$LOCAL/$a/inbox"/*.json 2>/dev/null | wc -l | tr -d ' ')
       [ "$after" -gt "$before" ] && log "pulled $((after-before)) message(s) <- $HOST for $a"
     else
-      log "pull for $a from $HOST failed (will retry)"
+      log "pull for $a from $HOST failed$RETRY"
+      failed=1
     fi
   done
 }
 
-ensure_remote || log "warning: could not reach $HOST yet"
+ensure_remote || { log "warning: could not reach $HOST yet"; failed=1; }
 for a in $REMOTE_AGENTS; do mkdir -p "$LOCAL/$a/inbox" "$LOCAL/$a/read"; date +%s000 > "$LOCAL/$a/alive"; done
-if [ "${1:-}" = once ]; then pass; exit 0; fi
+if [ "${1:-}" = once ]; then pass; exit $failed; fi
 log "bridge up: $HOST remote=[$REMOTE_AGENTS] local=[$LOCAL_AGENTS] every ${INTERVAL}s"
 while true; do pass; sleep "$INTERVAL"; done
