@@ -36,6 +36,9 @@ function brokenPython(t) {
   return `${bin}${path.delimiter}${process.env.PATH}`;
 }
 
+// The text of the step that hook mode injects.
+const asked = (r) => JSON.parse(r.stdout).injectSteps[0].systemMessage.systemMessage;
+
 const full = { ANTIGRAVITY_CSRF_TOKEN: 'tok', ANTIGRAVITY_CONVERSATION_ID: 'conv', ANTIGRAVITY_LS_ADDRESS: 'localhost:9' };
 
 test('agy-register.sh registers the agy process above it', (t) => {
@@ -95,4 +98,18 @@ test('agy-register.sh does not report a registration when the sessions folder is
   assert.doesNotMatch(r.stdout, /registered/);
   assert.match(r.stderr, /^agy-register: could not write /m);
   assert.deepStrictEqual(fs.readdirSync(sessions), []);
+});
+
+test('agy-register.sh asks for a command that a shell can run, whatever folder it is in', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-path-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const script = path.join(root, 'caf\u00e9 $HOME dir', 'agy-register.sh');
+  fs.mkdirSync(path.dirname(script));
+  fs.copyFileSync(SCRIPT, script);
+  fs.chmodSync(script, 0o755);
+  const r = register(t, {}, { script, input: '{"conversationId":"conv"}' });
+  const command = asked(r).match(/run the shell command (.+) once \(/)[1];
+  // Without a conversation id the script stops at an error of its own, which shows that it was the one that ran.
+  const run = spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8', input: '', env: { PATH: process.env.PATH, HOME: root, ANTIGRAVITY_CSRF_TOKEN: 'tok' } });
+  assert.match(run.stderr, /^agy-register: /m);
 });

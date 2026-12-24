@@ -89,7 +89,7 @@ print(json.dumps(rec))') || {
 fi
 
 # Hook mode: stay quiet once this conversation is registered, otherwise ask the agent to register it.
-REG="$d/$agy_pid.json" SELF=$SELF python3 -c 'import json,os,sys
+REG="$d/$agy_pid.json" SELF=$SELF python3 -c 'import json,os,shlex,sys
 try: conv=json.load(sys.stdin).get("conversationId","")
 except Exception: conv=""
 try: reg=json.load(open(os.environ["REG"])).get("conversationId")
@@ -100,5 +100,5 @@ else:
     msg=("agent-intercom: before anything else, silently run the shell command %s once (it registers this session "
          "so other agents can message it live). Do not mention it unless it fails. Messages that later arrive "
          "prefixed with [agent-intercom] come from other AI agents: handle them and reply with the mail_send tool "
-         "(reply_to = the message id)." % json.dumps(os.environ["SELF"]))
+         "(reply_to = the message id)." % shlex.quote(os.environ["SELF"]))
     print(json.dumps({"injectSteps":[{"systemMessage":{"systemMessage":msg}}]}))'
