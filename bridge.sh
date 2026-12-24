@@ -119,7 +119,8 @@ pass() {
   done
 }
 
+[ -d "$LOCAL" ] || mkdir -p -m 700 "$LOCAL"
 for a in $REMOTE_AGENTS; do mkdir -p "$LOCAL/$a/inbox" "$LOCAL/$a/read"; date +%s000 > "$LOCAL/$a/alive"; done
 if [ "${1:-}" = once ]; then pass; exit $failed; fi
 log "bridge up: $HOST remote=[$REMOTE_AGENTS] local=[$LOCAL_AGENTS] every ${INTERVAL}s"
-while true; do pass; sleep "$INTERVAL"; done
+while true; do pass; sleep "$INTERVAL" || exit 1; done
