@@ -24,7 +24,7 @@ process.env.CLAUDE_CONFIG_DIR = CLAUDE;
 process.env.AGY_BIN = AGY;
 process.env.CODEX_DAEMON_DIR = path.join(tmp, 'no-codex-daemon');
 process.env.AGENT_MAIL_CLAIM_STALE_MS = '1000';
-const { deliver, scan, recoverClaims } = require('../pushd.js');
+const { deliver, scan, render, recoverClaims } = require('../pushd.js');
 const { codexDaemon } = require('./fake-codex.js');
 
 function drop(to, body, { cwd } = {}) {
@@ -355,3 +355,9 @@ test('leaves mail in the inbox when no live session can take it', async () => {
 });
 
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+test('a message for Claude names the real sender, since Claude Code attributes it to another Claude session', () => {
+  const m = { id: '1-a', from: 'devin', body: 'hi', reply_to: null };
+  assert.match(render(m, 'claude'), /^\[agent-intercom\] message 1-a from devin:\nhi\n\n\(Sent by the agent "devin" .*reply_to "1-a"\.\)$/);
+  assert.match(render(m), /another AI agent/);
+});

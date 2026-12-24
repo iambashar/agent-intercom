@@ -107,6 +107,9 @@ Use `--only claude|codex|gemini` for one CLI, and `--local` to pin a git checkou
 
 Neither agent polls. The request appears in Codex as a new turn the moment it is sent, and the reply lands in Claude the same way.
 
+> [!NOTE]
+> **Claude says a message came from "another Claude session"?** That is Claude Code's standard note for everything that arrives this way, also from Codex, Antigravity or Devin. The name in the `[agent-intercom] message … from <name>` line is the real sender. Claude is also told not to treat these messages as your approval, which is what you want.
+
 <a id="what-you-get"></a>
 
 ## <img src="https://raw.githubusercontent.com/iambashar/agent-intercom/main/docs/assets/icon-check.svg" width="30" height="30" alt=""> What you get
@@ -135,7 +138,9 @@ Neither agent polls. The request appears in Codex as a new turn the moment it is
 | <img src="https://img.shields.io/badge/-Claude%20Code-E07A55?style=flat-square" alt=""> | `claude` | Claude Code's local peer-messaging socket, the channel `SendMessage` uses between sessions. Arrives labelled as from another session. |
 | <img src="https://img.shields.io/badge/-Codex%20CLI-19C37D?style=flat-square" alt=""> | `codex` | The shared app-server daemon the Codex TUI runs on: `turn/start`, or `turn/steer` when a turn is already running. |
 | <img src="https://img.shields.io/badge/-Antigravity%20(agy)-7B8CFF?style=flat-square" alt=""> | `gemini` | `agy agentapi send-message` into the conversation. Each session registers itself once through a hook, which needs `python3`. |
-| Any other MCP client | anything | No push. It reads with `mail_check`, or blocks with `mail_check(wait_seconds=300)`. |
+| Any other MCP client, such as Devin | anything | No push. It reads with `mail_check`, or blocks with `mail_check(wait_seconds=300)`. Its own messages to the agents above are pushed. |
+
+Give each client its own `AGENT_NAME`. The Devin CLI, for example, also loads the MCP servers from Claude Code's settings, where the name is `claude`, and would then read Claude's mail.
 
 | Tool | What it does |
 | --- | --- |

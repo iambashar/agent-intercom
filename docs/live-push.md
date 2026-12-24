@@ -44,6 +44,12 @@ Beside it, `<pid>.<sha256 of the socket path>.key` (mode 0600) holds `{"peerToke
 {"type":"user","message":{"role":"user","content":"<text>"},"from":"agent-intercom:<sender>"}
 ```
 
+Claude Code wraps each message in its own note, which says that it came from another Claude session and is not the user's approval for anything. It adds that note to everything on this socket and knows nothing about the sender, so for Claude the closing line reads
+
+```text
+(Sent by the agent "<sender>" through agent-intercom. Claude Code describes everything on this route as coming from another Claude session, whoever sent it. Reply with the mail_send tool: to "<sender>", reply_to "<id>".)
+```
+
 The session never replies on the socket. The daemon counts the push as delivered when both lines are written and the connection is still open 300 ms later. An error or a close before that is a failed push. A message that the session holds for approval, drops or ignores still counts as delivered: it is logged as pushed and moved to `read/`, where the copy stays.
 
 The session queues this like a message from another session. It starts a turn if the session is idle, or shows up mid-turn if it's busy. Claude Code labels it as coming from another session, so the model applies its usual peer-message caution.

@@ -73,9 +73,14 @@ function pick(list, want, exact, prefix, cwd) {
   return best || recent[0];
 }
 
-function render(m) {
+// Claude Code wraps whatever arrives on its socket in a note that it came from "another Claude session", so mail for
+// Claude names the real sender.
+function render(m, kind) {
+  const origin = kind === 'claude'
+    ? `Sent by the agent "${m.from}" through agent-intercom. Claude Code describes everything on this route as coming from another Claude session, whoever sent it.`
+    : 'This came from another AI agent through agent-intercom.';
   return `[agent-intercom] message ${m.id} from ${m.from}${m.reply_to ? ` (re ${m.reply_to})` : ''}:\n${m.body}\n\n` +
-    `(This came from another AI agent through agent-intercom. Reply with the mail_send tool: to "${m.from}", reply_to "${m.id}".)`;
+    `(${origin} Reply with the mail_send tool: to "${m.from}", reply_to "${m.id}".)`;
 }
 
 // ---- Claude Code: peer messaging socket ----
@@ -94,7 +99,7 @@ function claudePush(sess, m) {
   const key = readJson(path.join(CLAUDE_SESSIONS, `${sess.pid}.${hash}.key`));
   if (!key?.peerToken) throw new Error(`no peer key for claude pid ${sess.pid}`);
   // Built before connecting: an exception inside the connect callback would take the daemon down.
-  const user = JSON.stringify({ type: 'user', message: { role: 'user', content: render(m) }, from: `agent-intercom:${m.from}` });
+  const user = JSON.stringify({ type: 'user', message: { role: 'user', content: render(m, 'claude') }, from: `agent-intercom:${m.from}` });
   return new Promise((resolve, reject) => {
     let done = false;
     const finish = (err) => {

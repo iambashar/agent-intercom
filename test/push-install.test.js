@@ -53,3 +53,17 @@ test('push install uses the Homebrew opt link instead of the versioned node path
   assert.strictEqual(pushInstall(t, 'none', versioned).exec, path.join(brew, 'opt', 'node@22', 'bin', 'node'));
   assert.strictEqual(pushInstall(t, 'none', '/usr/bin/node').exec, '/usr/bin/node');
 });
+
+test('push install on macOS tries again while the old daemon is still stopping', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'push-mac-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const log = path.join(dir, 'log');
+  fs.writeFileSync(path.join(dir, 'launchctl'), `#!/bin/sh\necho "$1" >> "${log}"\n[ "$1" != bootstrap ] || [ "$(grep -c bootstrap "${log}")" -ge 2 ] || { echo busy >&2; exit 5; }\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'mac.js'), "Object.defineProperty(process, 'platform', { value: 'darwin' });");
+  const r = spawnSync(process.execPath, ['-r', path.join(dir, 'mac.js'), path.join(__dirname, '..', 'cli.js'), 'push', 'install'], {
+    encoding: 'utf8', env: { ...process.env, HOME: dir, PATH: `${dir}:${process.env.PATH}` },
+  });
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /daemon running/);
+  assert.deepStrictEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), ['bootout', 'bootstrap', 'bootstrap']);
+});

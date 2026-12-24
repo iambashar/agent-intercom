@@ -4,7 +4,7 @@ All notable changes to this project. Versions follow [semver](https://semver.org
 
 ## [Unreleased]
 
-## [0.3.1] - 2026-12-24
+## [0.4.0] - 2026-12-24
 
 ### Fixed
 
@@ -59,7 +59,8 @@ Bridge
 - `install` checks all options and names first: a typo changes nothing and exits 1. `--option=value` works, `--help` never installs, and an unknown command exits 1. `--version` prints the version.
 - A failed install step exits 1 and says what failed. `install --push` notes when live push will not reach the chosen name.
 - Failed pushes are retried after 30 seconds, then at doubling intervals up to 10 minutes. Waiting mail is logged once, with the session name that was asked for.
-- The push daemon exits with status 0 on SIGTERM and SIGINT.
+- The push daemon exits with status 0 on SIGTERM and SIGINT. On macOS, `push install` waits for the old daemon to stop before it starts the new one.
+- A message pushed into Claude Code names its sender in the closing note, because Claude Code describes everything on this route as coming from "another Claude session".
 - `bridge.sh once` exits 1 when the host is unreachable or a transfer fails.
 - A new mailbox folder is created with mode 0700, and the MCP server tightens an existing `~/.agent-mail` to 0700. A custom `AGENT_MAIL_DIR` that already exists keeps its mode.
 - The docs explain that mail to a named session is delivered only by push, when a message can arrive twice, how to address another session of the same CLI, how to move the mailbox, and what the Linux service needs. Antigravity push needs `python3`.
@@ -140,8 +141,8 @@ First public release, published as `agent-intercom` on npm.
 - Recipient names such as `..` could write outside the mailbox.
 - `agy-register.sh` needed zsh; it is POSIX `sh` now, with quoted paths.
 
-[Unreleased]: https://github.com/iambashar/agent-intercom/compare/v0.3.1...HEAD
-[0.3.1]: https://github.com/iambashar/agent-intercom/compare/v0.3.0...v0.3.1
+[Unreleased]: https://github.com/iambashar/agent-intercom/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/iambashar/agent-intercom/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/iambashar/agent-intercom/compare/v0.2.6...v0.3.0
 [0.2.6]: https://github.com/iambashar/agent-intercom/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/iambashar/agent-intercom/compare/v0.2.4...v0.2.5

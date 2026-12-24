@@ -246,7 +246,13 @@ function pushInstall() {
 `);
     const uid = process.getuid();
     spawnSync('launchctl', ['bootout', `gui/${uid}`, LAUNCHD_PLIST], { stdio: 'ignore' });
-    const r = spawnSync('launchctl', ['bootstrap', `gui/${uid}`, LAUNCHD_PLIST], { encoding: 'utf8' });
+    // bootstrap fails while the old daemon is still stopping, which can take 3 s if a push is in flight.
+    let r;
+    for (let i = 0; i < 6; i++) {
+      if (i) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+      r = spawnSync('launchctl', ['bootstrap', `gui/${uid}`, LAUNCHD_PLIST], { encoding: 'utf8' });
+      if (r.status === 0) break;
+    }
     if (r.status !== 0) return fail(`push: launchctl failed\n${why(r)}`);
     console.log(`push: daemon running (launchd ${PUSH_LABEL}), watching ${path.resolve(ROOT)}, log ${log}`);
   } else if (process.platform === 'linux') {
