@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const ROOT = process.env.AGENT_MAIL_DIR || path.join(os.homedir(), '.agent-mail');
+const ROOT = path.resolve(process.env.AGENT_MAIL_DIR || path.join(os.homedir(), '.agent-mail'));
 const CODEX_CONFIG = path.join(os.homedir(), '.codex', 'config.toml');
 const AGY_HOOKS = path.join(os.homedir(), '.gemini', 'config', 'hooks.json');
 const HOOK_NAME = 'agent-intercom-register';
@@ -53,6 +53,10 @@ function installOptions(args) {
   return opts;
 }
 const help = rest.includes('-h') || rest.includes('--help');
+// The same rule as server.js: no shell expands "~" in an MCP entry, a plist or a unit.
+if (!help && ['install', 'push', 'status', 'watch'].includes(cmd) && (process.env.AGENT_MAIL_DIR || '').startsWith('~')) {
+  die(`agent-intercom: AGENT_MAIL_DIR is "${process.env.AGENT_MAIL_DIR}", but "~" is not expanded here; use an absolute path`);
+}
 const opts = cmd === 'install' && !help ? installOptions(rest) : {};
 
 // `npx agent-intercom serve` is the stable command; --local pins this checkout instead.
@@ -98,6 +102,18 @@ const OURS = /^\s*\[\s*["']?mcp_servers["']?\s*\.\s*(?:agent-intercom|"agent-int
 const written = (sub) => sub === undefined || /^["']?env["']?$/.test(sub);
 const isWritten = (line) => { const m = line.match(OURS); return !!m && written(m[1]); };
 
+// The first line of a hand-written entry, if any: its own table, or keys under [mcp_servers] or at the top of the file
+// (agent-intercom = { ... }, agent-intercom.command = ...). Adding our table next to any of these is invalid TOML.
+function handWritten(text) {
+  let table = '';
+  for (const line of text.split('\n')) {
+    const l = line.trim(), bare = l.replace(/["'\s]/g, '');
+    if (isWritten(line)) return l;
+    if (/^\[.*\]\s*(#.*)?$/.test(l)) table = bare.replace(/#.*/, '');
+    else if (table === '[mcp_servers]' ? /^agent-intercom[.=]/.test(bare) : !table && /^mcp_servers\.agent-intercom[.=]/.test(bare)) return l;
+  }
+}
+
 const unclosed = (text) => { const l = text.split('\n').map((x) => x.trim()); return l.lastIndexOf(BEGIN) > l.lastIndexOf(END); };
 const UNCLOSED = `codex: ${CODEX_CONFIG} has "${BEGIN}" but no closing "${END}" after it. Left unchanged: delete that line and the [mcp_servers.agent-intercom] tables below it, then run this again.`;
 
@@ -125,8 +141,8 @@ function installCodex(name) {
   const cur = fs.existsSync(CODEX_CONFIG) ? fs.readFileSync(CODEX_CONFIG, 'utf8') : '';
   if (unclosed(cur)) return fail(UNCLOSED);
   const others = stripBlock(cur, written);
-  const mine = others.split('\n').find(isWritten);
-  if (mine) return fail(`codex: ${CODEX_CONFIG} already has a hand-written ${mine.trim()}. Left unchanged: remove its [mcp_servers.agent-intercom] tables and run install again, or keep yours.`);
+  const mine = handWritten(others);
+  if (mine) return fail(`codex: ${CODEX_CONFIG} already has a hand-written ${mine}. Left unchanged: remove that agent-intercom entry and run install again, or keep yours.`);
   const block = [
     BEGIN,
     '[mcp_servers.agent-intercom]',

@@ -44,6 +44,9 @@ test('install leaves config.toml alone when it cannot add a valid Codex entry', 
     ['[mcp_servers."agent-intercom"] # mine\ncommand = "mine"\n', /\[mcp_servers\."agent-intercom"\]/],
     ['[mcp_servers.agent-intercom.env]\nAGENT_NAME = "mine"\n', /\[mcp_servers\.agent-intercom\.env\]/],
     [`model = "x"\n${BEGIN}\n[mcp_servers.agent-intercom]\ncommand = "npx"\n`, /no closing/],
+    ['[mcp_servers]\nagent-intercom = { command = "mine" }\n', /agent-intercom = \{/],
+    ['[mcp_servers]\n"agent-intercom".command = "mine"\n', /"agent-intercom"\.command/],
+    ['mcp_servers.agent-intercom.command = "mine"\n', /mcp_servers\.agent-intercom\.command/],
   ]) {
     const s = sandbox(t);
     fs.writeFileSync(s.config, toml);
@@ -58,7 +61,7 @@ test('install leaves config.toml alone when it cannot add a valid Codex entry', 
 
 test('an old agent-mail table or a lone END marker does not block the Codex install', (t) => {
   const s = sandbox(t);
-  fs.writeFileSync(s.config, `[mcp_servers.agent-mail]\ncommand = "old"\n${END}\n`);
+  fs.writeFileSync(s.config, `[mcp_servers.agent-mail]\ncommand = "old"\n${END}\n[notes]\nagent-intercom = "not a server"\n`);
   const r = s.run(codexInstall);
   assert.match(r.out, /registered as "codex"[^]*old \[mcp_servers\.agent-mail\]/);
   assert.strictEqual(r.code, 0);
@@ -333,6 +336,20 @@ test('install creates the mailbox with mode 0700 and leaves an existing one alon
   fs.chmodSync(root, 0o755);
   s.run(['install', '--only', 'gemini']);
   assert.strictEqual(mode(), 0o755);
+});
+
+test('an AGENT_MAIL_DIR starting with ~ is refused, and a relative one is made absolute', (t) => {
+  const s = sandbox(t);
+  for (const args of [['install', '--only', 'gemini', '--push'], ['push', 'install'], ['watch', 'claude'], ['status']]) {
+    const r = s.run(args, { env: { AGENT_MAIL_DIR: '~/mail' } });
+    assert.strictEqual(r.code, 1, args.join(' '));
+    assert.match(r.err, /AGENT_MAIL_DIR is "~\/mail", but "~" is not expanded/);
+  }
+  assert.deepStrictEqual(s.calls(), []);
+  assert.ok(!fs.existsSync(path.join(s.tmp, '~')));
+  assert.strictEqual(s.run(['install', '--only', 'gemini'], { env: { AGENT_MAIL_DIR: 'rel' } }).code, 0);
+  const hook = JSON.parse(fs.readFileSync(path.join(s.home, '.gemini/config/hooks.json'), 'utf8'))['agent-intercom-register'].SessionStart[0].command;
+  assert.strictEqual(hook, path.join(s.tmp, 'rel', 'bin', 'agy-register.sh'));
 });
 
 test('status lists only agents, and --version prints the version', (t) => {
