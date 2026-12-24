@@ -121,7 +121,8 @@ async function session({ sock, timeoutMs = 15000 } = {}) {
     reject(Object.assign(new Error(`codex ${method} not sent: the daemon connection is closed`), { sent: false }));
   });
   try {
-    await call('initialize', { clientInfo: { name: 'agent-intercom', version: '0' } });
+    const r = await call('initialize', { clientInfo: { name: 'agent-intercom', version: '0' } });
+    if (r.error) throw new Error(`codex initialize: ${r.error.message}`);
   } catch (e) { ws.close(); throw e; }
   ws.send({ jsonrpc: '2.0', method: 'initialized' });
   return { call, close: () => ws.close() };
