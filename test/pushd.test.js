@@ -23,6 +23,7 @@ process.env.AGENT_MAIL_DIR = MAIL;
 process.env.CLAUDE_CONFIG_DIR = CLAUDE;
 process.env.AGY_BIN = AGY;
 process.env.CODEX_DAEMON_DIR = path.join(tmp, 'no-codex-daemon');
+process.env.AGENT_MAIL_CLAIM_STALE_MS = '1000';
 const { deliver, scan, recoverClaims } = require('../pushd.js');
 const { codexDaemon } = require('./fake-codex.js');
 
@@ -332,9 +333,12 @@ test('logs a Codex thread it cannot read and pushes to the next one', async () =
   assert.ok(logged.some((l) => /codex thread\/read thr-bad failed: boom/.test(l)), logged.join('\n'));
 });
 
-test('claims left by a crash are put back in the inbox', () => {
+test('claims left by a crash are put back in the inbox, but not one made just now', async () => {
   const m = drop('codex', 'interrupted');
   fs.renameSync(m.file, `${m.file}.pushing`);
+  recoverClaims('codex');
+  assert.ok(fs.existsSync(`${m.file}.pushing`) && !fs.existsSync(m.file), 'another daemon may be pushing it');
+  await new Promise((r) => setTimeout(r, 1010));
   recoverClaims('codex');
   assert.ok(fs.existsSync(m.file) && !fs.existsSync(`${m.file}.pushing`));
 });

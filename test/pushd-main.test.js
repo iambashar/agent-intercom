@@ -146,3 +146,57 @@ test('a failing recursive watch is reported with its own error', async (t) => {
     assert.strictEqual(/Node 20 or newer/.test(d.out), hint, d.out);
   }
 });
+
+test('a claim another daemon may still be working on is left alone until it is stale', async (t) => {
+  const f = fixture(t);
+  const m = f.drop('claude', 'claimed', '.pushing');
+  const d = await f.daemon({ AGENT_MAIL_CLAIM_STALE_MS: '1500' });
+  assert.ok(fs.existsSync(m.claimed), `the young claim was taken: ${d.out}`);
+  assert.strictEqual(f.received('claimed'), 0);
+  await until(() => `the stale claim: ${d.out}`, () => fs.existsSync(m.read));
+  assert.strictEqual(f.received('claimed'), 1);
+  assert.ok(!fs.existsSync(m.claimed));
+});
+
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  test(`${signal} lets a push in flight finish, so the next daemon does not repeat it`, async (t) => {
+    const f = fixture(t);
+    f.dir('claude', 'inbox');
+    const d = await f.daemon();
+    const m = f.drop('claude', 'once');
+    await until(() => `the push: ${d.out}`, () => f.received('once'));
+    d.child.kill(signal); // the daemon waits 300 ms before it moves the file
+    const late = f.drop('claude', 'after the signal');
+    await until(() => `the exit: ${d.out}`, () => d.exited);
+    assert.strictEqual(d.child.exitCode, 0);
+    assert.ok(fs.existsSync(m.read) && !fs.existsSync(m.claimed), d.out);
+    assert.ok(fs.existsSync(late.file), 'nothing new is started after the signal');
+
+    const next = await f.daemon({ AGENT_MAIL_CLAIM_STALE_MS: '0' });
+    await until(() => `the later mail: ${next.out}`, () => fs.existsSync(late.read));
+    assert.deepStrictEqual([f.received('once'), f.received('after the signal')], [1, 1]);
+    next.child.kill(signal);
+    await until(() => 'the exit of an idle daemon', () => next.exited, 1000);
+    assert.strictEqual(next.child.exitCode, 0);
+  });
+}
+
+test('shutdown waits at most 3 s for a push, and not at all after a second signal', async (t) => {
+  const f = fixture(t);
+  const sessions = f.dir('gemini', 'sessions');
+  fs.writeFileSync(path.join(sessions, `${process.pid}.json`), JSON.stringify({ pid: process.pid, conversationId: 'conv-1' }));
+  for (const [signals, min, max] of [[1, 2500, 4500], [2, 0, 1500]]) {
+    const m = f.drop('gemini', 'slow');
+    // A push that never ends, without leaving a real process behind.
+    const d = await f.daemon({}, "require('child_process').execFile = () => {}");
+    await until(() => `the claim: ${d.out}`, () => fs.existsSync(m.claimed));
+    const start = Date.now();
+    for (let i = 0; i < signals; i++) { d.child.kill('SIGTERM'); await wait(100); }
+    await until(() => `the exit: ${d.out}`, () => d.exited);
+    const took = Date.now() - start;
+    assert.ok(took >= min && took < max, `took ${took} ms`);
+    assert.strictEqual(d.child.exitCode, 0);
+    assert.ok(fs.existsSync(m.claimed)); // for the next daemon to put back
+    fs.rmSync(m.claimed);
+  }
+});

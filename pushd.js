@@ -254,6 +254,7 @@ function readMessage(name, file) {
   return null;
 }
 
+let stopping = false; // set by the first SIGTERM or SIGINT: no new push is started
 const claims = new Set(); // the .pushing files this process is working on right now
 const parked = new Set(); // files this process must not push again: the session has the message, or may have it
 
@@ -271,6 +272,7 @@ async function deliver(name, file) {
   }
   const claimed = `${file}.pushing`;
   try {
+    if (stopping) return;
     try { fs.renameSync(file, claimed); } catch { return; } // mail_check took it first
     claims.add(claimed);
     let where;
@@ -321,6 +323,7 @@ async function scan(name) {
       forgetGone(inbox, files);
       for (const f of files) {
         const file = path.join(inbox, f);
+        if (stopping) return;
         if (parked.has(file) || backoff.get(file)?.until > Date.now()) continue;
         try {
           if (!fs.lstatSync(file).isFile()) { // reading a FIFO would block forever
@@ -342,12 +345,27 @@ async function scan(name) {
   } finally { busy.delete(name); }
 }
 
-// A crash mid-push leaves <id>.json.pushing behind; put those back so they are delivered once.
+// A crash mid-push leaves <id>.json.pushing behind; put those back so they are delivered. A young claim may belong to
+// another daemon that is still pushing it, so it is looked at again once it is stale.
+const CLAIM_STALE_MS = /^\d+$/.test(process.env.AGENT_MAIL_CLAIM_STALE_MS) ? Number(process.env.AGENT_MAIL_CLAIM_STALE_MS) : 120000;
+
+function recoverClaim(name, claimed) {
+  if (claims.has(claimed)) return;
+  let age;
+  // ctime is when it was claimed (renamed), mtime when it was sent. A negative age means the clock was set back.
+  try { age = Date.now() - Math.floor(fs.lstatSync(claimed).ctimeMs); } catch { return; }
+  if (age >= 0 && age >= CLAIM_STALE_MS) {
+    try { fs.renameSync(claimed, claimed.slice(0, -'.pushing'.length)); } catch {}
+    return true;
+  }
+  setTimeout(() => { if (recoverClaim(name, claimed)) scan(name); }, CLAIM_STALE_MS - Math.max(age, 0) + 50).unref();
+}
+
 function recoverClaims(name) {
   const inbox = path.join(ROOT, name, 'inbox');
   let files = [];
   try { files = fs.readdirSync(inbox).filter((f) => f.endsWith('.json.pushing')); } catch {}
-  for (const f of files) try { fs.renameSync(path.join(inbox, f), path.join(inbox, f.slice(0, -'.pushing'.length))); } catch {}
+  for (const f of files) recoverClaim(name, path.join(inbox, f));
 }
 
 // ---- Watching the mailbox ----
@@ -430,7 +448,17 @@ function watchTree() {
   }
 }
 
+// Lets a push in flight finish, so that its file reaches read/ and the next daemon does not push it again.
+function stop() {
+  if (stopping || !claims.size) process.exit(0);
+  stopping = true;
+  for (const w of watchers.values()) w.close();
+  const end = Date.now() + 3000;
+  setInterval(() => { if (!claims.size || Date.now() >= end) process.exit(0); }, 20);
+}
+
 function main() {
+  for (const s of ['SIGTERM', 'SIGINT']) process.on(s, stop);
   fs.mkdirSync(ROOT, { recursive: true });
   for (const n of agents()) recoverClaims(n);
   WATCH_DIRS ? watchDirs() : watchTree();
