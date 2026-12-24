@@ -217,6 +217,7 @@ test('mail_peers survives an alive file without a valid time', async (t) => {
 test('input lines that are not JSON objects are ignored', { timeout: 5000 }, async (t) => {
   const a = client(t, 'a', tmp(t));
   for (const line of ['null', '5', '"x"', '[]', '{']) a.raw(line);
+  await sleep(200); // a ping in the same chunk would be answered before a crash
   const answer = await Promise.race([a.rpc('ping'), sleep(2000)]);
   assert.deepStrictEqual(answer?.result, {});
   assert.strictEqual(a.seen.length, 1);
