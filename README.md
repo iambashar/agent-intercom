@@ -57,6 +57,20 @@ agent-intercom install --push
 ```
 
 <details>
+<summary><b>Updating</b></summary>
+
+If you use live push, update the global install, then run `install --push` again. That restarts the daemon and replaces the copied Antigravity hook script:
+
+```bash
+npm i -g agent-intercom
+agent-intercom install --push
+```
+
+Pass the same `--only` and `--*-name` options you installed with. On Linux, also run `systemctl --user restart agent-intercom-pushd`. Then restart your CLIs.
+
+</details>
+
+<details>
 <summary><b>What <code>install</code> changes, per CLI</b></summary>
 
 | CLI | Registration | Extra for push |
@@ -182,11 +196,17 @@ More: [docs/remote-bridge.md](docs/remote-bridge.md).
 
 ## More than one session per CLI
 
-Names are just `AGENT_NAME`. Give each session its own, for example `claude-api` and `claude-web`:
+With live push on, open as many sessions as you like and add the session's name to the address:
 
-```bash
-npx agent-intercom install --only claude --claude-name claude-api
-```
+| Address | Reaches |
+| --- | --- |
+| `claude.api-server` | the Claude Code session named `api-server` |
+| `codex.019f018a` | the Codex thread whose id starts with `019f018a` |
+| `gemini.api-server` | the Antigravity session registered as `api-server`, by default its repository or folder name |
+
+Plain `claude`, `codex` or `gemini` goes to the session in the sender's project first; see [how push works](#how-push-works).
+
+Without push, sessions that share a name share one inbox, and whichever checks first gets the mail. To keep them apart, register the MCP server with a different `AGENT_NAME` in each project. Live push skips names such as `claude-api`, so those agents read their mail with `mail_check`.
 
 <a id="cli"></a>
 
