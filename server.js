@@ -14,6 +14,11 @@ if (!NAME.test(ME)) {
   console.error(`agent-intercom: invalid AGENT_NAME "${process.env.AGENT_NAME}"`);
   process.exit(1);
 }
+if (ROOT.startsWith('~')) {
+  console.error(`agent-intercom: AGENT_MAIL_DIR is "${ROOT}", but "~" is not expanded here; use an absolute path`);
+  process.exit(1);
+}
+if (!path.isAbsolute(ROOT)) console.error(`agent-intercom: AGENT_MAIL_DIR "${ROOT}" is relative, so agents started in other folders use another mailbox; an absolute path is safer`);
 const dir = (name, sub) => path.join(ROOT, name, sub);
 const ensure = (p) => {
   fs.mkdirSync(ROOT, { recursive: true, mode: 0o700 }); // mail is private on a shared machine
@@ -21,9 +26,14 @@ const ensure = (p) => {
 };
 // Tighten a default mailbox made by an older version. A custom folder may be shared on purpose.
 if (!process.env.AGENT_MAIL_DIR) try { fs.chmodSync(ROOT, 0o700); } catch {}
-ensure(dir(ME, 'inbox'));
-ensure(dir(ME, 'read'));
-fs.writeFileSync(path.join(ROOT, ME, 'alive'), String(Date.now()));
+try {
+  ensure(dir(ME, 'inbox'));
+  ensure(dir(ME, 'read'));
+  fs.writeFileSync(path.join(ROOT, ME, 'alive'), String(Date.now()));
+} catch (e) {
+  console.error(`agent-intercom: cannot use mailbox ${ROOT}: ${e.message}`);
+  process.exit(1);
+}
 
 const TOOLS = [
   {

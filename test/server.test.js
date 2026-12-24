@@ -170,3 +170,23 @@ test('mail_check works again after its folders were deleted', async (t) => {
   fs.rmSync(path.join(dir, 'a'), { recursive: true });
   assert.strictEqual((await a.call('mail_check')).text, 'no new messages');
 });
+
+test('an unusable AGENT_MAIL_DIR is reported in one line', (t) => {
+  const cwd = tmp(t);
+  fs.writeFileSync(path.join(cwd, 'file'), '');
+  const start = (dir) => spawnSync(process.execPath, [SERVER], { cwd, input: '', encoding: 'utf8', timeout: 5000, env: { PATH: process.env.PATH, HOME: cwd, AGENT_NAME: 'a', AGENT_MAIL_DIR: dir } });
+
+  const tilde = start('~/x');
+  assert.strictEqual(tilde.status, 1);
+  assert.match(tilde.stderr, /^agent-intercom: .*"~" is not expanded.*absolute path.*\n$/);
+  const under = start(path.join(cwd, 'file', 'mail'));
+  assert.strictEqual(under.status, 1);
+  assert.match(under.stderr, /^agent-intercom: cannot use mailbox .*file\/mail: ENOTDIR.*\n$/);
+  assert.deepStrictEqual(fs.readdirSync(cwd), ['file']);
+
+  const relative = start('mail');
+  assert.strictEqual(relative.status, 0);
+  assert.match(relative.stderr, /^agent-intercom: .*"mail" is relative.*\n$/);
+  assert.ok(fs.existsSync(path.join(cwd, 'mail', 'a', 'inbox')));
+  assert.strictEqual(start(path.join(cwd, 'abs')).stderr, '');
+});
