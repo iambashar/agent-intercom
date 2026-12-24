@@ -54,14 +54,15 @@ function agySession(t, rec, pid = process.pid) {
   t.after(() => fs.rmSync(file, { force: true }));
 }
 
-function claudeSession(t, name, sessionId, updatedAt) {
+function claudeSession(t, name, sessionId, updatedAt, dir = CLAUDE) {
+  fs.mkdirSync(path.join(dir, 'sessions'), { recursive: true });
   const sock = path.join(tmp, `${name}.sock`);
   const got = [];
   const server = net.createServer((c) => c.on('data', (d) => got.push(String(d)))).listen(sock);
   const hash = crypto.createHash('sha256').update(sock).digest('hex');
-  const reg = path.join(CLAUDE, 'sessions', `${crypto.randomInt(1e9)}.json`);
+  const reg = path.join(dir, 'sessions', `${crypto.randomInt(1e9)}.json`);
   fs.writeFileSync(reg, JSON.stringify({ pid: process.pid, sessionId, name, messagingSocketPath: sock, statusUpdatedAt: updatedAt }));
-  fs.writeFileSync(path.join(CLAUDE, 'sessions', `${process.pid}.${hash}.key`), JSON.stringify({ peerToken: 'tok' }));
+  fs.writeFileSync(path.join(dir, 'sessions', `${process.pid}.${hash}.key`), JSON.stringify({ peerToken: 'tok' }));
   t.after(() => { server.close(); fs.rmSync(reg); });
   return got;
 }
@@ -383,4 +384,25 @@ test('a Codex daemon that does not answer is logged once, also behind a dead soc
   assert.strictEqual(lines.length, 2, lines.join('\n'));
   assert.match(lines[0], /codex daemon not usable: codex initialize timed out/);
   assert.match(lines[1], /no live session, left in inbox/);
+});
+
+test('sessions of another Claude profile get only mail that names the profile or the session', async (t) => {
+  const main = claudeSession(t, 'local', 'aaaa', 1); // a session name equal to the profile name
+  const other = claudeSession(t, 'some title', 'bbbb', 9, `${CLAUDE}-local`);
+  const lines = captureLog(t);
+  drop('claude', 'plain'); // the profile's session is more recent, but was not asked for
+  drop('claude.local', 'by profile');
+  drop('claude.bbbb', 'by id');
+  for (const n of ['claude', 'claude.local', 'claude.bbbb']) await scan(n);
+  const bodies = (got) => ['plain', 'by profile', 'by id'].filter((b) => got.join('').includes(`:\\n${b}\\n`));
+  assert.deepStrictEqual(bodies(main), ['plain']);
+  assert.deepStrictEqual(bodies(other), ['by profile', 'by id']);
+  assert.match(lines.join('\n'), /claude session some title \(profile local, pid \d+\)/);
+});
+
+test('mail that names no session waits when only another profile is open', async (t) => {
+  const other = claudeSession(t, 'some title', 'bbbb', 9, `${CLAUDE}-local`);
+  const m = drop('claude', 'plain');
+  await scan('claude');
+  assert.ok(fs.existsSync(m.file) && !other.length);
 });

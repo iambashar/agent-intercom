@@ -20,7 +20,7 @@ const crypto = require('crypto');
 const { execFile } = require('child_process');
 
 const ROOT = path.resolve(process.env.AGENT_MAIL_DIR || path.join(os.homedir(), '.agent-mail'));
-const CLAUDE_SESSIONS = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'sessions');
+const CLAUDE_DIR = path.resolve(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'));
 const AGY = process.env.AGY_BIN || 'agy';
 const CODEX_TIMEOUT_MS = Number(process.env.AGENT_MAIL_CODEX_TIMEOUT_MS) || 15000; // per call
 const AGY_TIMEOUT_MS = Number(process.env.AGENT_MAIL_AGY_TIMEOUT_MS) || 20000;
@@ -84,19 +84,36 @@ function render(m, kind) {
 }
 
 // ---- Claude Code: peer messaging socket ----
+// Sessions started with another CLAUDE_CONFIG_DIR, for example to run a local model, register in that folder. Folders
+// next to the main one count when they are named like it: ~/.claude-deepseek is the profile "deepseek".
 function claudeSessions() {
-  let files = [];
-  try { files = fs.readdirSync(CLAUDE_SESSIONS); } catch { return []; }
-  return files.filter((f) => /^\d+\.json$/.test(f)).map((f) => readJson(path.join(CLAUDE_SESSIONS, f)))
-    .filter((r) => r && r.messagingSocketPath && alive(r.pid) && fs.existsSync(r.messagingSocketPath))
-    .map((r) => ({ ...r, t: r.statusUpdatedAt || r.updatedAt || 0 }));
+  const parent = path.dirname(CLAUDE_DIR), prefix = `${path.basename(CLAUDE_DIR)}-`;
+  let profiles = [];
+  try { profiles = fs.readdirSync(parent).filter((f) => f.startsWith(prefix)).map((f) => f.slice(prefix.length)); } catch {}
+  return ['', ...profiles].flatMap((profile) => {
+    const dir = path.join(profile ? path.join(parent, prefix + profile) : CLAUDE_DIR, 'sessions');
+    let files = [];
+    try { files = fs.readdirSync(dir); } catch { return []; }
+    return files.filter((f) => /^\d+\.json$/.test(f)).map((f) => readJson(path.join(dir, f)))
+      .filter((r) => r && r.messagingSocketPath && alive(r.pid) && fs.existsSync(r.messagingSocketPath))
+      .map((r) => ({ ...r, dir, profile, t: r.statusUpdatedAt || r.updatedAt || 0 }));
+  });
+}
+
+// A profile name wins over a session name, because session names change. Mail that names no session never goes to a
+// profile, which may run another model.
+function claudeTarget(want, cwd) {
+  const all = claudeSessions();
+  const named = want ? all.filter((s) => s.profile === want) : all.filter((s) => !s.profile);
+  if (!want || named.length) return pick(named, want, () => true, () => false, cwd);
+  return pick(all, want, (x, w) => x.name === w, (x, w) => x.sessionId?.startsWith(w), cwd);
 }
 
 // The socket never acknowledges a message, so the best available check is that the session kept the
 // connection open after reading both lines; one that drops or errors instead counts as a failed push.
 function claudePush(sess, m) {
   const hash = crypto.createHash('sha256').update(path.resolve(sess.messagingSocketPath)).digest('hex');
-  const key = readJson(path.join(CLAUDE_SESSIONS, `${sess.pid}.${hash}.key`));
+  const key = readJson(path.join(sess.dir, `${sess.pid}.${hash}.key`));
   if (!key?.peerToken) throw new Error(`no peer key for claude pid ${sess.pid}`);
   // Built before connecting: an exception inside the connect callback would take the daemon down.
   const user = JSON.stringify({ type: 'user', message: { role: 'user', content: render(m, 'claude') }, from: `agent-intercom:${m.from}` });
@@ -107,7 +124,7 @@ function claudePush(sess, m) {
       done = true;
       clearTimeout(timer);
       c.destroy();
-      err ? reject(err) : resolve(`claude session ${sess.name} (pid ${sess.pid})`);
+      err ? reject(err) : resolve(`claude session ${sess.name} (${sess.profile && `profile ${sess.profile}, `}pid ${sess.pid})`);
     };
     const c = net.createConnection({ path: sess.messagingSocketPath }, () => {
       c.write(JSON.stringify({ type: 'auth', token: key.peerToken }) + '\n');
@@ -239,7 +256,7 @@ function agyPush(sess, m) {
 
 async function target(kind, want, cwd) {
   if (kind === 'claude') {
-    const s = pick(claudeSessions(), want, (x, w) => x.name === w, (x, w) => x.sessionId?.startsWith(w), cwd);
+    const s = claudeTarget(want, cwd);
     return s && { push: (m) => claudePush(s, m) };
   }
   if (kind === 'codex') return codexTarget(want, cwd);

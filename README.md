@@ -215,6 +215,16 @@ Both machines need `rsync`, the remote mailbox must be `~/.agent-mail`, and an a
 
 More: [docs/remote-bridge.md](docs/remote-bridge.md).
 
+## Local models in Claude Code
+
+Claude Code can run a local or third-party model from its own settings folder, such as `CLAUDE_CONFIG_DIR=~/.claude-deepseek claude`. The push daemon also looks in folders named `~/.claude-<profile>`, so your online and local models can message each other. Give the profile its own mailbox name once, then restart that session:
+
+```bash
+CLAUDE_CONFIG_DIR=~/.claude-deepseek agent-intercom install --only claude --claude-name claude.deepseek
+```
+
+Any agent can then write to `claude.deepseek`, whatever the session is called, and replies are pushed back. Mail to plain `claude` never goes to a profile.
+
 ## More than one session per CLI
 
 With live push on, open as many sessions as you like and add the session's name to the address:

@@ -83,7 +83,7 @@ agy reads hooks at startup, so sessions that were already open when you installe
 | Address | Picks |
 | --- | --- |
 | `claude` | `routes.json["claude"]` if set, else the most recently active session in the sender's project, else the most recently active session |
-| `claude.<name>` | the session with exactly that name, else one whose session id starts with it |
+| `claude.<name>` | the most recently active session of the profile `~/.claude-<name>` if one is open, else the session with exactly that name, else one whose session id starts with it |
 | `codex` | `routes.json["codex"]` if set, else the most recently updated thread in the sender's project, else the most recently updated thread |
 | `codex.<prefix>` | the loaded thread whose id is or starts with that |
 | `gemini` | `routes.json["gemini"]` if set, else the most recently registered conversation in the sender's project, else the most recently registered |

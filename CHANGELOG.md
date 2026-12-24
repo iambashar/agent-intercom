@@ -4,6 +4,9 @@ All notable changes to this project. Versions follow [semver](https://semver.org
 
 ## [Unreleased]
 
+### Added
+- Live push reaches Claude Code sessions that run from another settings folder, for example with a local model. `claude.deepseek` goes to the open session of `~/.claude-deepseek`. Mail to plain `claude` goes only to sessions of the main folder.
+
 ## [0.4.0] - 2026-12-24
 
 ### Fixed
