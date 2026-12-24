@@ -10,13 +10,24 @@
 set -u
 HOST=${BRIDGE_HOST:?set BRIDGE_HOST to the ssh host of the other machine}
 REMOTE_AGENTS=${REMOTE_AGENTS:?set REMOTE_AGENTS to the agent names that live on BRIDGE_HOST}
-LOCAL_AGENTS=${LOCAL_AGENTS:-claude codex gemini}
+if [ -z "${LOCAL_AGENTS:-}" ]; then
+  LOCAL_AGENTS=""
+  for a in claude codex gemini; do
+    case " $REMOTE_AGENTS " in *" $a "*) ;; *) LOCAL_AGENTS="$LOCAL_AGENTS $a" ;; esac
+  done
+  LOCAL_AGENTS=${LOCAL_AGENTS# }
+fi
 INTERVAL=${BRIDGE_INTERVAL:-3}
 LOCAL=${AGENT_MAIL_DIR:-$HOME/.agent-mail}
 # Agent names end up in remote shell commands and paths, so only allow plain names.
 valid() { case "$1" in *[!A-Za-z0-9._-]*|.*|*..*) return 1 ;; esac; }
 for a in $REMOTE_AGENTS $LOCAL_AGENTS; do
   valid "$a" || { echo "bridge: invalid agent name '$a'" >&2; exit 1; }
+done
+for a in $LOCAL_AGENTS; do
+  case " $REMOTE_AGENTS " in
+    *" $a "*) echo "bridge: '$a' is in both REMOTE_AGENTS and LOCAL_AGENTS; its mail would bounce between the two machines" >&2; exit 1 ;;
+  esac
 done
 # ssh expands ~ in ControlPath itself, so a $HOME containing spaces cannot split this command string.
 SSH="ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ControlMaster=auto -o ControlPath=~/.ssh/cm-agent-intercom-%C -o ControlPersist=900"
