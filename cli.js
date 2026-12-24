@@ -47,9 +47,22 @@ const isWritten = (line) => { const m = line.match(OURS); return !!m && written(
 const unclosed = (text) => { const l = text.split('\n').map((x) => x.trim()); return l.lastIndexOf(BEGIN) > l.lastIndexOf(END); };
 const UNCLOSED = `codex: ${CODEX_CONFIG} has "${BEGIN}" but no closing "${END}" after it. Left unchanged: delete that line and the [mcp_servers.agent-intercom] tables below it, then run this again.`;
 
-function stripBlock(text) {
-  const re = new RegExp(`\\n?${BEGIN.replace(/[>()]/g, '\\$&')}[\\s\\S]*?${END.replace(/[<()]/g, '\\$&')}\\n?`);
-  return text.replace(re, '\n');
+// Removes the marker lines and, between them, our tables for which drop(sub-key) holds. Everything else stays: Codex
+// rewrites this file and can put new tables, or the user's comments, before our END line.
+function stripBlock(text, drop, everywhere = false) {
+  let inside = false, dropping = false;
+  return text.split('\n').filter((line) => {
+    const l = line.trim();
+    if (l === BEGIN || (l === END && inside)) { inside = l === BEGIN; dropping = false; return false; }
+    if (/^\[.*\]\s*(#.*)?$/.test(l)) { const m = line.match(OURS); dropping = !!m && (inside || everywhere) && drop(m[1]); }
+    return !dropping || l.startsWith('#');
+  }).join('\n');
+}
+
+function writeCodex(cur, next) {
+  if (next === cur) return;
+  if (cur) fs.copyFileSync(CODEX_CONFIG, `${CODEX_CONFIG}.bak-agentmail`);
+  fs.writeFileSync(CODEX_CONFIG, next);
 }
 
 function installCodex(name) {
@@ -57,9 +70,9 @@ function installCodex(name) {
   const { command, args } = serverCommand();
   const cur = fs.existsSync(CODEX_CONFIG) ? fs.readFileSync(CODEX_CONFIG, 'utf8') : '';
   if (unclosed(cur)) return fail(UNCLOSED);
-  const mine = stripBlock(cur).split('\n').find(isWritten);
+  const others = stripBlock(cur, written);
+  const mine = others.split('\n').find(isWritten);
   if (mine) return fail(`codex: ${CODEX_CONFIG} already has a hand-written ${mine.trim()}. Left unchanged: remove its [mcp_servers.agent-intercom] tables and run install again, or keep yours.`);
-  if (cur) fs.copyFileSync(CODEX_CONFIG, `${CODEX_CONFIG}.bak-agentmail`);
   const block = [
     BEGIN,
     '[mcp_servers.agent-intercom]',
@@ -72,7 +85,7 @@ function installCodex(name) {
     END,
     '',
   ].join('\n');
-  fs.writeFileSync(CODEX_CONFIG, stripBlock(cur).replace(/\s*$/, '\n\n') + block);
+  writeCodex(cur, others.replace(/\s*$/, '\n\n') + block);
   console.log(`codex: registered as "${name}" in ${CODEX_CONFIG}. Restart Codex.`);
   if (/^\s*\[\s*mcp_servers\s*\.\s*["']?agent-mail["']?\s*\]/m.test(cur)) console.log('codex: the old [mcp_servers.agent-mail] entry is still there too; you can remove it by hand');
 }
@@ -182,7 +195,10 @@ function uninstall() {
     const cur = fs.readFileSync(CODEX_CONFIG, 'utf8');
     if (unclosed(cur)) fail(UNCLOSED);
     else if (cur.includes(BEGIN)) {
-      fs.writeFileSync(CODEX_CONFIG, stripBlock(cur));
+      let next = stripBlock(cur, () => true);
+      // A reinstall moves per-tool settings out of the block. Without a server table they would be an invalid entry.
+      if (!next.split('\n').some(isWritten)) next = stripBlock(next, () => true, true);
+      writeCodex(cur, next);
       console.log('codex: removed managed block');
     } else console.log('codex: no managed block found (remove [mcp_servers.agent-intercom] by hand if you added it yourself)');
   }

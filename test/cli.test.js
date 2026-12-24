@@ -76,3 +76,49 @@ test('uninstall says so when the Codex block has no END marker', (t) => {
   assert.match(r.out, /no closing/);
   assert.strictEqual(r.code, 1);
 });
+
+test('reinstall and uninstall keep tables Codex wrote inside the managed block', (t) => {
+  const s = sandbox(t), bak = `${s.config}.bak-agentmail`;
+  const others = '[projects."/me/app"]\ntrust_level = "trusted"\n\n# my server\n[mcp_servers.github]\ncommand = "gh"\n';
+  const tool = '[mcp_servers.agent-intercom.tools.mail_send]\napproval_mode = "approve"\n';
+  fs.writeFileSync(s.config, 'model = "x"\n');
+  s.run(codexInstall);
+  const grown = s.toml().replace(END, `\n${tool}\n${others}${END}`);
+  fs.writeFileSync(s.config, grown);
+
+  s.run([...codexInstall, '--codex-name', 'codex.two']);
+  assert.ok(s.toml().includes(others) && s.toml().includes(tool), s.toml());
+  assert.match(s.toml(), /AGENT_NAME = "codex\.two"/);
+  for (const once of [BEGIN, END, '[mcp_servers.agent-intercom]', '[mcp_servers.agent-intercom.env]']) assert.strictEqual(count(s.toml(), once), 1, once);
+  assert.strictEqual(fs.readFileSync(bak, 'utf8'), grown);
+
+  const installed = s.toml();
+  s.run([...codexInstall, '--codex-name', 'codex.two']); // nothing changes, so the earlier backup stays
+  assert.strictEqual(s.toml(), installed);
+  assert.strictEqual(fs.readFileSync(bak, 'utf8'), grown);
+
+  assert.match(s.run(['uninstall']).out, /removed managed block/);
+  assert.ok(s.toml().startsWith('model = "x"\n') && s.toml().includes(others), s.toml());
+  assert.doesNotMatch(s.toml(), /agent-intercom/);
+  assert.strictEqual(fs.readFileSync(bak, 'utf8'), installed);
+});
+
+test('uninstall removes per-tool Codex settings from inside the managed block', (t) => {
+  const s = sandbox(t);
+  s.run(codexInstall);
+  fs.writeFileSync(s.config, s.toml().replace(END, `[mcp_servers."agent-intercom".tools.mail_send]\napproval_mode = "approve"\n[a]\nb = 1\n${END}`));
+  s.run(['uninstall']);
+  assert.strictEqual(s.toml().trim(), '[a]\nb = 1');
+});
+
+test('repeated install and uninstall do not grow config.toml', (t) => {
+  const s = sandbox(t), seen = new Set();
+  fs.writeFileSync(s.config, 'model = "x"\n');
+  for (let i = 0; i < 5; i++) {
+    s.run(codexInstall);
+    s.run(['uninstall']);
+    seen.add(s.toml());
+  }
+  assert.strictEqual(seen.size, 1);
+  assert.strictEqual(s.toml().trim(), 'model = "x"');
+});
