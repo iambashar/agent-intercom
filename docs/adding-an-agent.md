@@ -11,7 +11,7 @@ Add an `install<Agent>(name)` function next to `installClaude`, `installCodex` a
 - skips quietly when the CLI isn't installed (`has('<binary>')`)
 - has a matching removal step in `uninstall()`
 
-Then wire it into the `install` switch and `--only`, and list it in the usage text and the README table.
+Then wire it into the `install` switch and `installOptions()` (`--only` and `--<agent>-name`), and list it in the usage text and the README table.
 
 ## 2. Live push (`pushd.js`)
 
@@ -25,17 +25,19 @@ Push needs a way to hand text to the agent's **open** session. Look for one of t
 
 If none exists, the agent can still use `mail_check(wait_seconds=300)` or a watcher, and push isn't possible yet.
 
-When you find one, add a case to `target(kind, want)`:
+When you find one, add a case to `target(kind, want, cwd)`:
 
 ```js
 if (kind === 'myagent') {
-  const s = pick(mySessions(), want, (x, w) => x.id.startsWith(w));
+  const s = pick(mySessions(), want, (x, w) => x.name === w, (x, w) => x.id.startsWith(w), cwd);
   return s && { push: (m) => myPush(s, m) };
 }
 ```
 
-- `mySessions()` lists the **live** sessions, each with `t` (last-active time) so the most recent wins by default.
-- `myPush(s, m)` delivers `render(m)` and **resolves only when delivery succeeded**. Throw on failure: the daemon then puts the mail back in the inbox and retries in 30 s.
+- `mySessions()` lists the **live** sessions, each with `t` (last-active time) so the most recent wins by default, and `cwd` (its working directory), so a session in the sender's project comes first.
+- `pick(list, want, exact, prefix, cwd)` tries the `exact` matcher before `prefix` when the address names a session. The last argument is the sender's working directory.
+- `myPush(s, m)` delivers `render(m)` and **resolves only when delivery succeeded**. Throw on failure: the daemon then puts the mail back in the inbox and retries after 30 s, then at doubling intervals up to 10 minutes.
+- When the request went out but no answer came, reject with an error that has `unknown: true`. The daemon then leaves the mail for `mail_check` and does not push it again until it is restarted, to avoid a duplicate.
 - Return `null` when there's nowhere to deliver. Don't throw; the mail just waits for `mail_check`.
 - If the target holds a connection open, return `close()` as well (see `codexTarget`).
 
