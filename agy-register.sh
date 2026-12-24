@@ -58,13 +58,17 @@ if [ -n "$ANTIGRAVITY_CSRF_TOKEN" ] && [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && 
   session_name=${1:-${AGENT_MAIL_SESSION_NAME:-}}
   if [ -z "$session_name" ]; then
     dir=$PWD
-    if common=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
-      dir=$(dirname "$common")
-    fi
+    common=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+    case "$common" in
+      */.git) dir=$(dirname "$common") ;;
+      ?*) dir=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null || echo "$dir") ;; # submodule: its git dir is inside the parent's
+    esac
     if [ "$dir" != "$HOME" ] && [ "$dir" != "/" ]; then
-      session_name=$(basename "$dir" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_-]+/-/g; s/^-+//; s/-+$//')
+      session_name=$(basename "$dir")
     fi
   fi
+  # mail_send only accepts letters, digits, _ and - in an address, so a given name is cleaned up too.
+  session_name=$(printf '%s' "$session_name" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_-]+/-/g; s/^-+//; s/-+$//')
   PID=$agy_pid CWD=$PWD SESSION_NAME=$session_name python3 -c 'import json,os,time
 e=os.environ
 rec={"pid":int(e["PID"]),"conversationId":e["ANTIGRAVITY_CONVERSATION_ID"],"cwd":e["CWD"],

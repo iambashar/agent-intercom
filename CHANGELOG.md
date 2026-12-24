@@ -4,6 +4,9 @@ All notable changes to this project. Versions follow [semver](https://semver.org
 
 ## [Unreleased]
 
+### Added
+- `gemini.<name>` reaches an Antigravity session by name, like `claude.<name>`. `agy-register.sh` takes the name from its first argument or `AGENT_MAIL_SESSION_NAME`, else from the git repository or directory, as a lowercase slug such as `api-server`. A newly registered session also gets the mail waiting for its name.
+
 ### Fixed
 - `agy-register.sh` works inside agy's sandbox. macOS installs `/bin/ps` setuid root, which the sandbox refuses to run, so the script found no agy pid, fell into hook mode and hung waiting on stdin. It now walks the process tree with libproc (`proc_pidinfo`) through `python3`, falls back to `ps` where libproc is missing, and exits with an error instead of hanging if it still finds no agy pid while `ANTIGRAVITY_CSRF_TOKEN` is set.
 - `agy-register.sh` also exits with an error when the token is set but the conversation id or language-server address is missing. Before, it hung on stdin or reported a registration it hadn't written.
