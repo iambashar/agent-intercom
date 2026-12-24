@@ -125,6 +125,17 @@ function installCodex(name) {
   if (/^\s*\[\s*mcp_servers\s*\.\s*["']?agent-mail["']?\s*\]/m.test(cur)) console.log('codex: the old [mcp_servers.agent-mail] entry is still there too; you can remove it by hand');
 }
 
+// null when the file holds something other than a JSON object, which must be left as it is.
+function readHooks() {
+  const text = fs.existsSync(AGY_HOOKS) ? fs.readFileSync(AGY_HOOKS, 'utf8') : '';
+  if (!text.trim()) return {};
+  try {
+    const hooks = JSON.parse(text);
+    if (hooks && typeof hooks === 'object' && !Array.isArray(hooks)) return hooks;
+  } catch {}
+  return null;
+}
+
 function installGemini(name) {
   if (!has('agy')) return console.log('gemini: agy (Antigravity CLI) not found, skipped');
   const { command, args } = serverCommand();
@@ -137,7 +148,8 @@ function installGemini(name) {
   fs.mkdirSync(path.dirname(script), { recursive: true });
   fs.copyFileSync(path.join(__dirname, 'agy-register.sh'), script);
   fs.chmodSync(script, 0o755);
-  const hooks = fs.existsSync(AGY_HOOKS) ? JSON.parse(fs.readFileSync(AGY_HOOKS, 'utf8')) : {};
+  const hooks = readHooks();
+  if (!hooks) return fail(`gemini: ${AGY_HOOKS} is not a JSON object and was left unchanged. The MCP entry was registered as "${name}" but the session hook was not: fix the file and run install again.`);
   const hook = [{ type: 'command', command: script, timeout: 10 }];
   hooks[HOOK_NAME] = { SessionStart: hook, PreInvocation: hook };
   fs.mkdirSync(path.dirname(AGY_HOOKS), { recursive: true });
@@ -147,8 +159,8 @@ function installGemini(name) {
 
 function uninstallGemini() {
   if (has('agy')) spawnSync('agy', ['mcp', 'remove', 'agent-intercom'], { stdio: 'inherit' });
-  if (!fs.existsSync(AGY_HOOKS)) return;
-  const hooks = JSON.parse(fs.readFileSync(AGY_HOOKS, 'utf8'));
+  const hooks = readHooks();
+  if (!hooks) return fail(`gemini: ${AGY_HOOKS} is not a JSON object and was left unchanged. If it has an ${HOOK_NAME} hook, that could not be removed: delete it by hand.`);
   if (!(HOOK_NAME in hooks)) return;
   delete hooks[HOOK_NAME];
   fs.writeFileSync(AGY_HOOKS, JSON.stringify(hooks, null, 2) + '\n');

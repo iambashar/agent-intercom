@@ -181,3 +181,37 @@ test('install accepts --option value and --option=value', (t) => {
     ]);
   }
 });
+
+const unit = (s) => path.join(s.home, '.config/systemd/user/agent-intercom-pushd.service');
+const plist = (s) => path.join(s.home, 'Library/LaunchAgents/dev.agent-intercom.pushd.plist');
+const hooksFile = (s, text) => {
+  const f = path.join(s.home, '.gemini/config/hooks.json');
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, text);
+  return f;
+};
+
+test('a broken agy hooks.json is left alone and does not stop the other steps', (t) => {
+  for (const text of ['{ // mine\n}', 'null', '[]']) {
+    const s = sandbox(t), f = hooksFile(s, text);
+    let r = s.run(['install', '--only', 'gemini', '--push']);
+    assert.strictEqual(r.code, 1);
+    assert.match(r.out, /hooks\.json.*left unchanged.*MCP entry was registered.*hook was not/);
+    assert.ok(fs.existsSync(unit(s)));
+    r = s.run(['uninstall']);
+    assert.strictEqual(r.code, 1);
+    assert.match(r.out, /hooks\.json.*left unchanged.*could not be removed/);
+    assert.ok(!fs.existsSync(unit(s)));
+    assert.strictEqual(fs.readFileSync(f, 'utf8'), text);
+  }
+});
+
+test('an empty agy hooks.json counts as no hooks, and other hooks are kept', (t) => {
+  const s = sandbox(t), f = hooksFile(s, ' \n');
+  assert.strictEqual(s.run(['install', '--only', 'gemini']).code, 0);
+  const hooks = JSON.parse(fs.readFileSync(f, 'utf8'));
+  assert.deepStrictEqual(Object.keys(hooks), ['agent-intercom-register']);
+  fs.writeFileSync(f, JSON.stringify({ mine: {}, ...hooks }));
+  assert.strictEqual(s.run(['uninstall']).code, 0);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(f, 'utf8')), { mine: {} });
+});
