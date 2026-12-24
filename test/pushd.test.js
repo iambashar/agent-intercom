@@ -154,15 +154,29 @@ test('routes agy mail to the conversation registered in the sender\'s project', 
   t.after(() => fs.rmSync(sessions, { recursive: true, force: true }));
   // Both entries use live pids so agySessions() keeps them.
   fs.writeFileSync(path.join(sessions, `${process.pid}.json`), JSON.stringify({
-    pid: process.pid, conversationId: 'conv-a', cwd: '/work/project-a', lsAddress: 'localhost:9', csrfToken: 'tok', updatedAt: 1,
+    pid: process.pid, conversationId: 'conv-a', name: 'project-a', cwd: '/work/project-a', lsAddress: 'localhost:9', csrfToken: 'tok', updatedAt: 1,
   }));
   fs.writeFileSync(path.join(sessions, `${process.ppid}.json`), JSON.stringify({
-    pid: process.ppid, conversationId: 'conv-b', cwd: '/work/project-b', lsAddress: 'localhost:9', csrfToken: 'tok', updatedAt: 2,
+    pid: process.ppid, conversationId: 'conv-b', name: 'project-b', cwd: '/work/project-b', lsAddress: 'localhost:9', csrfToken: 'tok', updatedAt: 2,
   }));
   const m = drop('gemini', 'for project a', { cwd: '/work/project-a' });
   await deliver('gemini', m.file);
   const args = fs.readFileSync(AGY_LOG, 'utf8').trim().split('\n').slice(2);
   assert.deepStrictEqual(args.slice(0, 3), ['agentapi', 'send-message', 'conv-a']);
+
+  // gemini.<session-name> addresses a named agy session directly, regardless of sender cwd or recency.
+  const m2 = drop('gemini.project-a', 'by name', { cwd: '/work/project-b' });
+  await deliver('gemini.project-a', m2.file);
+  const args2 = fs.readFileSync(AGY_LOG, 'utf8').trim().split('\n').slice(2);
+  assert.deepStrictEqual(args2.slice(0, 3), ['agentapi', 'send-message', 'conv-a']);
+  assert.ok(fs.existsSync(m2.read));
+
+  // Conversation id prefix addressing still works alongside session names.
+  const m3 = drop('gemini.conv-b', 'by prefix', { cwd: '/work/project-a' });
+  await deliver('gemini.conv-b', m3.file);
+  const args3 = fs.readFileSync(AGY_LOG, 'utf8').trim().split('\n').slice(2);
+  assert.deepStrictEqual(args3.slice(0, 3), ['agentapi', 'send-message', 'conv-b']);
+  assert.ok(fs.existsSync(m3.read));
 });
 
 test('/ and the home directory are not a project, for the sender or a session', async (t) => {

@@ -3,7 +3,7 @@
 // recipient's live session instead of waiting for it to poll mail_check.
 //   claude[.<session-name>]  -> Claude Code peer socket (/tmp/cc-socks/<pid>.sock, same path SendMessage uses)
 //   codex[.<thread-id-prefix>] -> codex app-server daemon, turn/start (or turn/steer if a turn is running)
-//   gemini[.<conversation-prefix>] -> agy `agentapi send-message` (sessions self-register via agy-register.sh)
+//   gemini[.<session-name|conversation-prefix>] -> agy `agentapi send-message` (sessions self-register via agy-register.sh)
 // No live session -> the file stays in the inbox and the agent reads it with mail_check as before.
 // A message is claimed (renamed to <id>.json.pushing, which mail_check ignores) before it is pushed, so it is
 // delivered once: either by the push or by mail_check, never both.
@@ -43,8 +43,8 @@ function projectDistance(a, b) {
 // The addressed session; else the closest one to the sender's project (most recent on a tie); else the most
 // recently active one.
 function pick(list, want, match, cwd) {
-  if (want) return list.find((s) => match(s, want));
   const recent = list.sort((a, b) => b.t - a.t);
+  if (want) return recent.find((s) => match(s, want));
   let best = null, bestDistance = Infinity;
   for (const s of recent) {
     const d = projectDistance(s.cwd, cwd);
@@ -174,7 +174,7 @@ async function target(kind, want, cwd) {
   }
   if (kind === 'codex') return codexTarget(want, cwd);
   if (kind === 'gemini') {
-    const s = pick(agySessions(), want, (x, w) => x.conversationId.startsWith(w), cwd);
+    const s = pick(agySessions(), want, (x, w) => x.name === w || x.conversationId.startsWith(w), cwd);
     return s && { push: (m) => agyPush(s, m) };
   }
   return null;
@@ -247,8 +247,12 @@ function main() {
       if (!rel) return;
       const parts = rel.split(path.sep);
       if (parts[1] === 'inbox' && rel.endsWith('.json') && local(parts[0])) setTimeout(() => scan(parts[0]), 150);
-      // An agy session just registered: flush gemini mail that was waiting for one.
-      if (parts[0] === 'gemini' && parts[1] === 'sessions' && rel.endsWith('.json')) setTimeout(() => scan('gemini'), 150);
+      // An agy session just registered: flush gemini (and gemini.*) mail that was waiting for one.
+      if (parts[0] === 'gemini' && parts[1] === 'sessions' && rel.endsWith('.json')) {
+        setTimeout(() => {
+          for (const n of fs.readdirSync(ROOT)) if (/^gemini(\.|$)/.test(n)) scan(n);
+        }, 150);
+      }
     });
   } catch (e) {
     // Recursive fs.watch needs Node 20+ on Linux.

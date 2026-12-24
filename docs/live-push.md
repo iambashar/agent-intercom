@@ -55,7 +55,7 @@ The new turn shows up live in the open TUI.
 
 `agy agentapi send-message <conversationId> <text>` delivers a message into a conversation. It needs the session's language-server address and CSRF token in `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN`. agy exports both only into commands its agent runs (`run_command`), not into hooks or MCP servers.
 
-So `agy-register.sh` is installed as a `SessionStart` + `PreInvocation` hook. When the current conversation isn't registered yet, the hook injects a step asking the agent to run the script once from its shell. Run that way, the script can see the token and writes `~/.agent-mail/gemini/sessions/<agy pid>.json`. The daemon deletes entries whose process has exited.
+So `agy-register.sh` is installed as a `SessionStart` + `PreInvocation` hook. When the current conversation isn't registered yet, the hook injects a step asking the agent to run the script once from its shell. Run that way, the script can see the token and writes `~/.agent-mail/gemini/sessions/<agy pid>.json`, including a session `name` (passed as the first argument or `AGENT_MAIL_SESSION_NAME`, or derived from the current git repository or directory name, skipping `/` and `~`). The daemon deletes entries whose process has exited.
 
 agy reads hooks at startup, so sessions that were already open when you installed register only after a restart, or if you ask them to run the script.
 
@@ -66,7 +66,7 @@ agy reads hooks at startup, so sessions that were already open when you installe
 | `claude` | `routes.json["claude"]` if set, else the most recently active session in the sender's project, else the most recently active session |
 | `claude.<name>` | the session with that name (or session id prefix) |
 | `codex` / `codex.<prefix>` | loaded thread with that id prefix, else the most recently updated in the sender's project, else the most recently updated |
-| `gemini` / `gemini.<prefix>` | registered conversation with that id prefix, else the most recent in the sender's project, else the most recent |
+| `gemini` / `gemini.<name>` | registered conversation with that name (or conversation id prefix), else the most recent in the sender's project, else the most recent |
 
 `routes.json` lives in the mailbox root, for example `~/.agent-mail/routes.json`.
 
