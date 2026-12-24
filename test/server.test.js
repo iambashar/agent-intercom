@@ -158,3 +158,15 @@ test('the mailbox root is private, but a custom folder that exists keeps its mod
   await client(t, 'a', shared).rpc('ping');
   assert.strictEqual(mode(shared), '755');
 });
+
+test('mail_check works again after its folders were deleted', async (t) => {
+  const dir = tmp(t);
+  const a = client(t, 'a', dir);
+  const b = client(t, 'b', dir);
+  await Promise.all([a.rpc('ping'), b.rpc('ping')]);
+  fs.rmSync(path.join(dir, 'a', 'read'), { recursive: true });
+  await b.call('mail_send', { to: 'a', body: 'after read' });
+  assert.match((await a.call('mail_check')).text, /after read/);
+  fs.rmSync(path.join(dir, 'a'), { recursive: true });
+  assert.strictEqual((await a.call('mail_check')).text, 'no new messages');
+});

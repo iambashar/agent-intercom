@@ -101,6 +101,8 @@ function send({ to, body, reply_to }) {
 
 function drain() {
   const inbox = dir(ME, 'inbox');
+  ensure(inbox); // the mailbox may have been deleted since startup
+  ensure(dir(ME, 'read'));
   const files = fs.readdirSync(inbox).filter((f) => f.endsWith('.json')).sort();
   const msgs = [];
   for (const f of files) {
