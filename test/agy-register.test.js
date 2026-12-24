@@ -147,3 +147,22 @@ test('agy-register.sh creates private folders', (t) => {
   assert.strictEqual(register(t, { ...full, AGENT_MAIL_DIR: mail }).status, 0);
   for (const d of [mail, path.join(mail, 'gemini', 'sessions')]) assert.strictEqual(fs.statSync(d).mode & 0o077, 0, d);
 });
+
+test('agy-register.sh as a hook asks an unregistered conversation to register, once, also with spaces in the mailbox path', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy hook '));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const mail = path.join(root, 'my mail');
+  const agy = path.join(root, 'agy');
+  fs.symlinkSync(process.execPath, agy);
+  // One agy process: hook, register, hook again, hook for another conversation.
+  const code = `const run = (input, env) => require('child_process').spawnSync('/bin/sh', [${JSON.stringify(SCRIPT)}], { input, encoding: 'utf8', timeout: 8000, env: { ...process.env, ...env } });
+    const hook = (id) => run(JSON.stringify({ conversationId: id }), { ANTIGRAVITY_CSRF_TOKEN: '' });
+    console.log(JSON.stringify([hook('conv'), run('', ${JSON.stringify(full)}), hook('conv'), hook('other')]));`;
+  const r = spawnSync(agy, ['-e', code], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: root, AGENT_MAIL_DIR: mail } });
+  const [before, reg, after, other] = JSON.parse(r.stdout);
+  assert.ok(asked(before).includes(`run the shell command ${SCRIPT} once`) || asked(before).includes(`run the shell command '${SCRIPT}' once`), before.stdout);
+  assert.strictEqual(reg.status, 0, reg.stderr);
+  assert.deepStrictEqual(fs.readdirSync(path.join(mail, 'gemini', 'sessions')), [`${r.pid}.json`]);
+  assert.deepStrictEqual(JSON.parse(after.stdout), {});
+  assert.match(asked(other), /run the shell command/);
+});
