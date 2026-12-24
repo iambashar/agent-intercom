@@ -459,7 +459,7 @@ function stop() {
 
 function main() {
   for (const s of ['SIGTERM', 'SIGINT']) process.on(s, stop);
-  fs.mkdirSync(ROOT, { recursive: true });
+  fs.mkdirSync(ROOT, { recursive: true, mode: 0o700 }); // mail is private on a shared machine
   for (const n of agents()) recoverClaims(n);
   WATCH_DIRS ? watchDirs() : watchTree();
   // Mail that arrived while the daemon was down.

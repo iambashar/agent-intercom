@@ -55,7 +55,7 @@ function fixture(t) {
       child.on('close', () => { d.exited = true; });
       t.after(() => { if (!d.exited) child.kill('SIGKILL'); });
       await until(() => `start-up: ${d.out}`, () => d.exited || d.out.includes('pushd watching'));
-      await wait(300);
+      if (!d.exited) await wait(200);
       return d;
     },
   };
@@ -79,17 +79,17 @@ test('per-folder watching: existing, new and recreated inboxes', async (t) => {
   assert.match(d.out, /pushd watching \S+ \(3 folders\)\n/);
   const one = f.drop('claude', 'one');
   await until(() => `mail in an existing inbox: ${d.out}`, () => fs.existsSync(one.read));
-  await wait(300);
+  await wait(200);
   const two = f.drop('claude.solo', 'two');
   await until(() => `mail for a new agent folder: ${d.out}`, () => fs.existsSync(two.read));
-  await wait(300);
+  await wait(200);
   const three = f.drop('claude.solo', 'three');
   await until(() => `more mail for the new agent folder: ${d.out}`, () => fs.existsSync(three.read));
-  await wait(300);
+  await wait(200);
   fs.rmSync(path.join(f.mail, 'claude', 'inbox'), { recursive: true });
-  await wait(300);
+  await wait(200);
   f.dir('claude', 'inbox');
-  await wait(500); // the scan that follows the new folder is over, so only a new watcher can see the next file
+  await wait(400); // the scan that follows the new folder is over, so only a new watcher can see the next file
   const four = f.drop('claude', 'four');
   await until(() => `mail in a recreated inbox: ${d.out}`, () => fs.existsSync(four.read));
   assert.deepStrictEqual(['one', 'two', 'three', 'four'].map(f.received), [1, 1, 1, 1]);
@@ -150,7 +150,8 @@ test('a failing recursive watch is reported with its own error', async (t) => {
 test('a claim another daemon may still be working on is left alone until it is stale', async (t) => {
   const f = fixture(t);
   const m = f.drop('claude', 'claimed', '.pushing');
-  const d = await f.daemon({ AGENT_MAIL_CLAIM_STALE_MS: '1500' });
+  fs.utimesSync(m.claimed, 1, 1); // sent long ago, claimed just now
+  const d = await f.daemon({ AGENT_MAIL_CLAIM_STALE_MS: '2000' });
   assert.ok(fs.existsSync(m.claimed), `the young claim was taken: ${d.out}`);
   assert.strictEqual(f.received('claimed'), 0);
   await until(() => `the stale claim: ${d.out}`, () => fs.existsSync(m.read));
@@ -199,4 +200,14 @@ test('shutdown waits at most 3 s for a push, and not at all after a second signa
     assert.ok(fs.existsSync(m.claimed)); // for the next daemon to put back
     fs.rmSync(m.claimed);
   }
+});
+
+test('a mailbox the daemon creates is private; an existing one keeps its mode', async (t) => {
+  const f = fixture(t);
+  const mode = () => fs.statSync(f.mail).mode & 0o777;
+  await f.daemon();
+  assert.strictEqual(mode(), 0o700);
+  fs.chmodSync(f.mail, 0o755);
+  await f.daemon();
+  assert.strictEqual(mode(), 0o755);
 });
