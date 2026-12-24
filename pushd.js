@@ -21,6 +21,7 @@ const { execFile } = require('child_process');
 const ROOT = process.env.AGENT_MAIL_DIR || path.join(os.homedir(), '.agent-mail');
 const CLAUDE_SESSIONS = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'sessions');
 const AGY = process.env.AGY_BIN || 'agy';
+const AGY_TIMEOUT_MS = Number(process.env.AGENT_MAIL_AGY_TIMEOUT_MS) || 20000;
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const routes = () => { try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'routes.json'), 'utf8')); } catch { return {}; } };
@@ -126,6 +127,8 @@ async function codexTarget(want, cwd) {
     }
     const th = pick(threads, want, (t, w) => t.id.startsWith(w), cwd);
     if (!th) { s.close(); return null; }
+    // Without a reply to one of these the thread may or may not have the message, unless it was never sent.
+    const submit = (method, params) => s.call(method, params).catch((e) => { e.unknown = e.sent !== false; throw e; });
     return {
       close: s.close,
       async push(m) {
@@ -133,13 +136,13 @@ async function codexTarget(want, cwd) {
         // Old daemons have no thread.status, so look for a running turn unless the thread is known to be idle.
         const turnId = th.status?.type === 'idle' ? null : await codexActiveTurn(s, th.id);
         if (turnId) {
-          const r = await s.call('turn/steer', { threadId: th.id, expectedTurnId: turnId, input });
+          const r = await submit('turn/steer', { threadId: th.id, expectedTurnId: turnId, input });
           if (!r.error) return `codex thread ${th.id} (steered running turn)`;
           log(`codex turn/steer ${th.id} failed, trying turn/start: ${r.error.message}`); // e.g. the turn just ended
         }
         // Codex 0.171 also steers through turn/start when a turn is running, which covers threads whose turns
         // can't be listed.
-        const r = await s.call('turn/start', { threadId: th.id, input });
+        const r = await submit('turn/start', { threadId: th.id, input });
         if (r.error) throw new Error(`codex turn/start: ${r.error.message}`);
         return `codex thread ${th.id} (${th.status?.type === 'active' ? 'turn/start on a busy thread' : 'new turn'})`;
       },
@@ -159,18 +162,31 @@ function agySessions() {
   }).filter(Boolean);
 }
 
+// execFile's own error text holds the whole command line, message body included, so it must not reach the log.
+function agyError(err, stderr = '') {
+  const spawnCode = typeof err.code === 'string' && err.code; // ENOENT, E2BIG, ...
+  const timedOut = !spawnCode && err.killed;
+  const why = spawnCode || (timedOut ? `timed out after ${AGY_TIMEOUT_MS / 1000}s` : err.signal ? `killed by ${err.signal}` : `exit code ${err.code}`);
+  const detail = stderr.trim().slice(0, 200);
+  return Object.assign(new Error(`agentapi: ${why}${detail && `: ${detail}`}`), { unknown: timedOut });
+}
+
 function agyPush(sess, m) {
   return new Promise((resolve, reject) => {
-    execFile(AGY, ['agentapi', 'send-message', sess.conversationId, render(m)], {
-      env: { ...process.env, ANTIGRAVITY_LS_ADDRESS: sess.lsAddress, ANTIGRAVITY_CSRF_TOKEN: sess.csrfToken },
-      timeout: 20000,
-    }, (err, out) => {
-      if (err) return reject(err);
-      let res;
-      try { res = JSON.parse(out); } catch { return reject(new Error(`agentapi: unexpected output: ${out.trim().slice(0, 200)}`)); }
-      if (res.error) return reject(new Error(`agentapi: ${res.error}`));
+    const done = (err, out, stderr) => {
+      if (err) return reject(agyError(err, stderr));
+      let res = null;
+      try { res = JSON.parse(out); } catch {}
+      if (!res) return reject(new Error(`agentapi: unexpected output: ${out.trim().slice(0, 200)}`));
+      if (res.error) return reject(new Error(`agentapi: ${String(res.error).slice(0, 200)}`));
       resolve(`agy conversation ${sess.conversationId} (pid ${sess.pid})`);
-    });
+    };
+    try {
+      execFile(AGY, ['agentapi', 'send-message', sess.conversationId, render(m)], {
+        env: { ...process.env, ANTIGRAVITY_LS_ADDRESS: sess.lsAddress, ANTIGRAVITY_CSRF_TOKEN: sess.csrfToken },
+        timeout: AGY_TIMEOUT_MS,
+      }, done);
+    } catch (e) { done(e); } // some spawn errors are thrown: E2BIG, or a NUL byte in the body
   });
 }
 
@@ -197,6 +213,8 @@ function readMessage(name, file) {
   return null;
 }
 
+const parked = new Set(); // files this process must not push again: the session has the message, or may have it
+
 // Push one inbox file. Throws on a failed push, after putting the file back in the inbox.
 async function deliver(name, file) {
   const [kind, ...rest] = name.split('.');
@@ -209,7 +227,12 @@ async function deliver(name, file) {
   try {
     try { fs.renameSync(file, claimed); } catch { return; } // mail_check took it first
     let where;
-    try { where = await t.push(m); } catch (e) { try { fs.renameSync(claimed, file); } catch {} throw e; }
+    try { where = await t.push(m); } catch (e) {
+      if (e.unknown) parked.add(file);
+      try { fs.renameSync(claimed, file); } catch {}
+      if (!e.unknown) throw e;
+      return log(`${m.id} -> ${name}: push outcome unknown (${e.message}); left in inbox for mail_check, and this daemon will not push it again, to avoid a duplicate`);
+    }
     const read = path.join(ROOT, name, 'read');
     fs.mkdirSync(read, { recursive: true });
     fs.renameSync(claimed, path.join(read, path.basename(file)));
@@ -218,14 +241,15 @@ async function deliver(name, file) {
 }
 
 const RETRY_MS = Number(process.env.AGENT_MAIL_RETRY_MS) || 30000;
+const MAX_RETRY_MS = 600000;
 const busy = new Set();
 const again = new Set();
-const backoff = new Map(); // file -> time before which a failed push is not retried
+const backoff = new Map(); // file -> { delay, until }: a failed push is not retried before `until`
 
 // Drops what is remembered about files that have left this inbox (a claimed one still counts as present).
 function forgetGone(inbox, files) {
   const here = new Set(files);
-  for (const known of [noted, backoff]) {
+  for (const known of [noted, backoff, parked]) {
     for (const file of known.keys()) {
       if (path.dirname(file) !== inbox || here.has(path.basename(file))) continue;
       if (!fs.existsSync(`${file}.pushing`) && !fs.existsSync(file)) known.delete(file);
@@ -245,7 +269,7 @@ async function scan(name) {
       forgetGone(inbox, files);
       for (const f of files) {
         const file = path.join(inbox, f);
-        if ((backoff.get(file) || 0) > Date.now()) continue;
+        if (parked.has(file) || backoff.get(file)?.until > Date.now()) continue;
         try {
           if (!fs.lstatSync(file).isFile()) { // reading a FIFO would block forever
             noteOnce(file, 'type', `${f} -> ${name}: not a regular file, left in inbox`);
@@ -256,9 +280,10 @@ async function scan(name) {
           await deliver(name, file);
           backoff.delete(file);
         } catch (e) {
-          log(`${f} -> ${name}: push failed, retry in ${RETRY_MS / 1000}s: ${e.message}`);
-          backoff.set(file, Date.now() + RETRY_MS);
-          setTimeout(() => scan(name), RETRY_MS + 50).unref?.();
+          const delay = backoff.has(file) ? Math.min(backoff.get(file).delay * 2, MAX_RETRY_MS) : RETRY_MS;
+          log(`${f} -> ${name}: push failed, retry in ${delay / 1000}s: ${e.message}`);
+          backoff.set(file, { delay, until: Date.now() + delay });
+          setTimeout(() => scan(name), delay + 50).unref?.();
         }
       }
     } while (again.has(name));

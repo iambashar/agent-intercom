@@ -34,6 +34,7 @@ Object.assign(process.env, {
   AGENT_MAIL_CODEX_TIMEOUT_MS: '500',
 });
 const { scan } = require('../pushd.js');
+const { fakeDaemon, send } = require('./fake-codex.js');
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const agyCalls = () => (fs.existsSync(AGY_CALLS) ? fs.readFileSync(AGY_CALLS, 'utf8').trim().split('\n') : []);
@@ -114,4 +115,93 @@ test('a FIFO in an inbox does not block the daemon', (t) => {
   const r = spawnSync(process.execPath, ['-e', `require(${JSON.stringify(require.resolve('../pushd.js'))}).scan('claude').then(() => console.log('scanned'))`],
     { encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL' });
   assert.match(r.stdout, /1-fifo\.json -> claude: not a regular file[^]*scanned/);
+});
+
+// ---- Codex: a fake daemon whose handlers can also stay silent (return undefined) or drop the connection ----
+let codexN = 0;
+const DROP = Symbol('drop');
+function fakeCodex(t, handlers) {
+  const dir = path.join(tmp, `codex${++codexN}`);
+  fs.mkdirSync(dir);
+  const calls = [];
+  const d = fakeDaemon(path.join(dir, 'sock'), (m, c) => {
+    if (m.id == null) return;
+    calls.push(m);
+    const r = m.method === 'initialize' ? { result: {} } : handlers[m.method]?.(m.params);
+    if (r === DROP) c.destroy();
+    else if (r) send(c, { id: m.id, ...r });
+  });
+  const before = process.env.CODEX_DAEMON_DIR;
+  process.env.CODEX_DAEMON_DIR = dir;
+  t.after(() => { process.env.CODEX_DAEMON_DIR = before; d.close(); });
+  return (method) => calls.filter((c) => c.method === method);
+}
+const thread = (id, extra) => ({ result: { thread: { id, ephemeral: false, updatedAt: 1, status: { type: 'idle' }, ...extra } } });
+const loaded = (...ids) => () => ({ result: { data: ids } });
+const STARTED = { result: { turn: { id: 'turn-1', status: 'inProgress' } } };
+
+test('an agy push that times out is not repeated, and the mail stays readable', async (t) => {
+  const lines = captureLog(t);
+  agySession(t, { conversationId: 'conv-1' });
+  fs.writeFileSync(AGY_DO, 'exec sleep 5\n');
+  const m = drop('gemini', 'slow');
+  await scan('gemini');
+  await scan('gemini');
+  await wait(300);
+  await scan('gemini');
+  assert.deepStrictEqual(agyCalls(), ['conv-1']);
+  assert.ok(fs.existsSync(m.file) && !fs.existsSync(`${m.file}.pushing`) && !fs.existsSync(m.read));
+  const mine = lines.filter((l) => l.includes(m.id));
+  assert.strictEqual(mine.length, 1, lines.join('\n'));
+  assert.match(mine[0], /outcome unknown \(agentapi: timed out after 1s\)/);
+});
+
+for (const [method, status] of [['turn/start', 'idle'], ['turn/steer', 'active']]) {
+  test(`a Codex connection dropped after ${method} is not pushed again`, async (t) => {
+    const lines = captureLog(t);
+    const calls = fakeCodex(t, {
+      'thread/loaded/list': loaded('thr-1'),
+      'thread/read': () => thread('thr-1', { status: { type: status } }),
+      'thread/turns/list': () => ({ result: { data: [{ id: 'turn-1', status: 'inProgress' }] } }),
+      [method]: () => DROP,
+    });
+    const m = drop('codex', 'dropped');
+    await scan('codex');
+    await scan('codex');
+    await wait(300);
+    await scan('codex');
+    assert.strictEqual(calls('turn/start').length + calls('turn/steer').length, 1);
+    assert.ok(fs.existsSync(m.file) && !fs.existsSync(`${m.file}.pushing`));
+    assert.strictEqual(lines.filter((l) => /outcome unknown/.test(l)).length, 1, lines.join('\n'));
+  });
+}
+
+test('a push that keeps failing is retried at growing intervals', async (t) => {
+  const times = [];
+  const orig = console.log;
+  console.log = (_ts, ...a) => { if (/push failed/.test(a.join(' '))) times.push(Date.now()); };
+  t.after(() => { console.log = orig; });
+  agySession(t, { conversationId: 'conv-1' });
+  fs.writeFileSync(AGY_DO, 'exit 3\n');
+  const m = drop('gemini', 'never');
+  await scan('gemini');
+  await wait(1300);
+  fs.rmSync(m.file); // ends the retries
+  const gaps = times.slice(1).map((x, i) => x - times[i]);
+  assert.ok(gaps.length >= 2 && gaps.length <= 3, `gaps: ${gaps}`);
+  gaps.forEach((g, i) => assert.ok(g >= 100 * 2 ** i, `gaps: ${gaps}`));
+});
+
+test('a failed agy push does not put the message body in the log', async (t) => {
+  const lines = captureLog(t);
+  agySession(t, { conversationId: 'conv-1' });
+  fs.writeFileSync(AGY_DO, 'echo "bad token" >&2; exit 3\n');
+  const m = drop('gemini', 'MARKER');
+  const nul = drop('gemini', 'MARKER\0');
+  await scan('gemini');
+  fs.rmSync(m.file);
+  fs.rmSync(nul.file);
+  assert.match(lines[0], /push failed, retry in 0\.1s: agentapi: exit code 3: bad token$/);
+  assert.match(lines[1], /push failed/);
+  assert.ok(!lines.join('\n').includes('MARKER'), lines.join('\n'));
 });
