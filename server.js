@@ -114,7 +114,10 @@ async function check({ wait_seconds = 0 }, id) {
   let cancelled = false;
   let wake = () => {};
   waits.set(id, () => { cancelled = true; wake(); });
+  let watcher;
   try {
+    // Wake on new mail at once: the push daemon claims it after 150 ms. If watching fails, polling still works.
+    if (end > Date.now()) try { watcher = fs.watch(dir(ME, 'inbox'), () => wake()).on('error', () => {}); } catch {}
     for (;;) {
       if (cancelled) return undefined; // nobody reads the answer, so leave the mail for the next check
       const msgs = drain();
@@ -122,6 +125,7 @@ async function check({ wait_seconds = 0 }, id) {
       await new Promise((r) => { const timer = setTimeout(r, 400); wake = () => { clearTimeout(timer); r(); }; });
     }
   } finally {
+    watcher?.close();
     waits.delete(id);
   }
 }

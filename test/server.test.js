@@ -62,3 +62,24 @@ test('a cancelled mail_check leaves later mail for the next one', async (t) => {
   assert.match((await a.call('mail_check')).text, /still here/);
   assert.ok(!a.seen.some((m) => m.id === 'X'), 'no response for the cancelled request');
 });
+
+test('a waiting mail_check takes a new message before the push daemon can claim it', async (t) => {
+  const dir = tmp(t);
+  const a = client(t, 'a', dir);
+  await a.rpc('ping');
+  const inbox = path.join(dir, 'a', 'inbox');
+  // The wait polls every 400 ms, so only the inbox watcher can beat a claim made 200 ms after the message lands.
+  // Winning one round of three is enough: polling alone never does, and a loaded machine may be late once.
+  let won = false;
+  for (let i = 1; i <= 3 && !won; i++) {
+    const file = path.join(inbox, `${i}-x.json`);
+    const got = a.call('mail_check', { wait_seconds: 5 });
+    await sleep(50);
+    fs.writeFileSync(path.join(inbox, '.new.tmp'), JSON.stringify({ id: `${i}-x`, from: 'b', body: `round ${i}` }));
+    fs.renameSync(path.join(inbox, '.new.tmp'), file);
+    await sleep(200);
+    try { fs.renameSync(file, `${file}.pushing`); fs.renameSync(`${file}.pushing`, file); } catch (e) { assert.strictEqual(e.code, 'ENOENT'); won = true; }
+    assert.match((await got).text, new RegExp(`round ${i}`));
+  }
+  assert.ok(won, 'the daemon could claim the message in every round');
+});
