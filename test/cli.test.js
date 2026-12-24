@@ -300,3 +300,13 @@ test('CLIs are found without the which program, and only executable files count'
   fs.symlinkSync('claude', path.join(s.bin, 'agy'));
   assert.match(s.run(['install']).out, /gemini: registered/);
 });
+
+test('install --push notes a name that live push does not reach', (t) => {
+  const s = sandbox(t), note = /live push will not reach "([^"]+)"/g;
+  const noted = (...args) => [...s.run(['install', ...args]).out.matchAll(note)].map((m) => m[1]);
+  assert.deepStrictEqual(noted('--push', '--claude-name', 'claude-api', '--codex-name', 'claude', '--gemini-name', 'gem'), ['claude-api', 'claude', 'gem']);
+  assert.deepStrictEqual(noted('--push', '--claude-name', 'claude.work'), []);
+  assert.deepStrictEqual(noted('--claude-name', 'claude-api'), []);
+  assert.deepStrictEqual(noted('--push', '--only', 'codex', '--claude-name', 'claude-api'), []);
+  assert.strictEqual(s.run(['install', '--push', '--claude-name', 'claude-api']).code, 0);
+});

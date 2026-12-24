@@ -72,6 +72,13 @@ const has = (bin) => (process.env.PATH || '').split(path.delimiter).some((dir) =
   try { fs.accessSync(p, fs.constants.X_OK); return fs.statSync(p).isFile(); } catch { return false; }
 });
 
+// pushd.js only handles these names, and picks the kind of session from the name.
+function notePush(kind, name) {
+  if (opts['--push'] && name !== kind && !name.startsWith(`${kind}.`)) {
+    console.log(`${kind}: note: live push will not reach "${name}" (only "${kind}" and "${kind}.<session>"); it reads its mail with mail_check`);
+  }
+}
+
 function installClaude(name) {
   if (!has('claude')) return console.log('claude: CLI not found, skipped');
   const { command, args } = serverCommand();
@@ -79,6 +86,7 @@ function installClaude(name) {
   const r = spawnSync('claude', ['mcp', 'add', '-s', 'user', 'agent-intercom', '-e', `AGENT_NAME=${name}`, '--', command, ...args], { encoding: 'utf8' });
   if (r.status !== 0) return fail(`claude: failed; any previous entry was already removed, so fix this and run install again\n${why(r)}`);
   console.log(`claude: registered as "${name}" (user scope). Restart Claude Code.`);
+  notePush('claude', name);
 }
 
 const OURS = /^\s*\[\s*["']?mcp_servers["']?\s*\.\s*(?:agent-intercom|"agent-intercom"|'agent-intercom')\s*(?:\.\s*(.+?)\s*)?\]\s*(?:#.*)?$/;
@@ -129,6 +137,7 @@ function installCodex(name) {
   ].join('\n');
   writeCodex(cur, others.replace(/\s*$/, '\n\n') + block);
   console.log(`codex: registered as "${name}" in ${CODEX_CONFIG}. Restart Codex.`);
+  notePush('codex', name);
   if (/^\s*\[\s*mcp_servers\s*\.\s*["']?agent-mail["']?\s*\]/m.test(cur)) console.log('codex: the old [mcp_servers.agent-mail] entry is still there too; you can remove it by hand');
 }
 
@@ -162,6 +171,7 @@ function installGemini(name) {
   fs.mkdirSync(path.dirname(AGY_HOOKS), { recursive: true });
   fs.writeFileSync(AGY_HOOKS, JSON.stringify(hooks, null, 2) + '\n');
   console.log(`gemini: registered as "${name}" in agy, session hook in ${AGY_HOOKS}. Restart agy.`);
+  notePush('gemini', name);
 }
 
 function uninstallGemini() {
