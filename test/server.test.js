@@ -139,3 +139,22 @@ test('mail_send says how a session address is delivered', async (t) => {
   assert.strictEqual(await note('claude.api'), '');
   assert.strictEqual(await note('a'), '');
 });
+
+test('the mailbox root is private, but a custom folder that exists keeps its mode', async (t) => {
+  const old = process.umask(0o022);
+  t.after(() => process.umask(old));
+  const mode = (d) => (fs.statSync(d).mode & 0o777).toString(8);
+  const fresh = path.join(tmp(t), 'mail');
+  await client(t, 'a', fresh).rpc('ping');
+  assert.strictEqual(mode(fresh), '700');
+
+  const home = tmp(t);
+  fs.mkdirSync(path.join(home, '.agent-mail'), { mode: 0o755 });
+  await client(t, 'a', null, { home }).rpc('ping');
+  assert.strictEqual(mode(path.join(home, '.agent-mail')), '700');
+
+  const shared = tmp(t);
+  fs.chmodSync(shared, 0o755);
+  await client(t, 'a', shared).rpc('ping');
+  assert.strictEqual(mode(shared), '755');
+});

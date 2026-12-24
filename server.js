@@ -15,7 +15,12 @@ if (!NAME.test(ME)) {
   process.exit(1);
 }
 const dir = (name, sub) => path.join(ROOT, name, sub);
-const ensure = (p) => fs.mkdirSync(p, { recursive: true });
+const ensure = (p) => {
+  fs.mkdirSync(ROOT, { recursive: true, mode: 0o700 }); // mail is private on a shared machine
+  fs.mkdirSync(p, { recursive: true });
+};
+// Tighten a default mailbox made by an older version. A custom folder may be shared on purpose.
+if (!process.env.AGENT_MAIL_DIR) try { fs.chmodSync(ROOT, 0o700); } catch {}
 ensure(dir(ME, 'inbox'));
 ensure(dir(ME, 'read'));
 fs.writeFileSync(path.join(ROOT, ME, 'alive'), String(Date.now()));
