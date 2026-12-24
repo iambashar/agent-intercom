@@ -190,3 +190,34 @@ test('an unusable AGENT_MAIL_DIR is reported in one line', (t) => {
   assert.ok(fs.existsSync(path.join(cwd, 'mail', 'a', 'inbox')));
   assert.strictEqual(start(path.join(cwd, 'abs')).stderr, '');
 });
+
+test('messages sent together are read in the order they were sent', async (t) => {
+  const dir = tmp(t);
+  const a = client(t, 'a', dir);
+  await a.rpc('ping');
+  const order = Array.from({ length: 50 }, (_, i) => `m${i}`);
+  await Promise.all(order.map((body) => a.call('mail_send', { to: 'a', body })));
+  assert.deepStrictEqual((await a.call('mail_check')).text.match(/^m\d+$/gm), order);
+});
+
+test('mail_peers survives an alive file without a valid time', async (t) => {
+  const dir = tmp(t);
+  const a = client(t, 'a', dir);
+  await a.rpc('ping');
+  const values = { b: 'garbage', c: '', d: '-5', e: '1e300' };
+  for (const [name, v] of Object.entries(values)) {
+    fs.mkdirSync(path.join(dir, name, 'inbox'), { recursive: true });
+    fs.writeFileSync(path.join(dir, name, 'alive'), v);
+  }
+  const r = await a.call('mail_peers');
+  assert.match(r.text, /^a \(you\) - last started \d{4}-/m);
+  for (const name of Object.keys(values)) assert.match(r.text, new RegExp(`^${name} - last started unknown$`, 'm'));
+});
+
+test('input lines that are not JSON objects are ignored', { timeout: 5000 }, async (t) => {
+  const a = client(t, 'a', tmp(t));
+  for (const line of ['null', '5', '"x"', '[]', '{']) a.raw(line);
+  const answer = await Promise.race([a.rpc('ping'), sleep(2000)]);
+  assert.deepStrictEqual(answer?.result, {});
+  assert.strictEqual(a.seen.length, 1);
+});

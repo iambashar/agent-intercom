@@ -87,6 +87,8 @@ const TOOLS = [
   },
 ];
 
+let lastSent = 0;
+
 function send({ to, body, reply_to }) {
   if (typeof to !== 'string' || !NAME.test(to.trim())) {
     throw new Error(`invalid recipient ${JSON.stringify(to)}: names use letters, digits, _ and -, with optional .session suffixes; call mail_peers for valid names`);
@@ -95,7 +97,8 @@ function send({ to, body, reply_to }) {
   if (typeof body !== 'string' || !body) throw new Error('body must be a non-empty string');
   if (reply_to != null && typeof reply_to !== 'string') throw new Error('reply_to must be a message id (a string)');
   ensure(dir(to, 'inbox'));
-  const id = `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+  lastSent = Math.max(Date.now(), lastSent + 1); // ids sort by time, so two sends in one millisecond must differ
+  const id = `${lastSent}-${crypto.randomBytes(3).toString('hex')}`;
   // cwd: the sender's working directory (its project), so the push daemon can prefer a recipient session in
   // the same project when the address names no session.
   const msg = { id, from: ME, to, body, reply_to: reply_to || null, sent: new Date().toISOString(), cwd: process.cwd() };
@@ -160,13 +163,20 @@ async function check({ wait_seconds = 0 }, id) {
   }
 }
 
+function started(alive) {
+  if (!fs.existsSync(alive)) return 'never started';
+  try {
+    const ms = Number(fs.readFileSync(alive, 'utf8'));
+    if (ms > 0) return new Date(ms).toISOString(); // throws when out of range
+  } catch {}
+  return 'unknown';
+}
+
 function peers() {
   // Only agent folders (they have an inbox); skips helpers like bin/.
   const rows = fs.readdirSync(ROOT, { withFileTypes: true })
     .filter((d) => d.isDirectory() && fs.existsSync(path.join(ROOT, d.name, 'inbox'))).map((d) => {
-    const a = path.join(ROOT, d.name, 'alive');
-    const t = fs.existsSync(a) ? new Date(Number(fs.readFileSync(a, 'utf8'))).toISOString() : 'never started';
-    return `${d.name}${d.name === ME ? ' (you)' : ''} - last started ${t}`;
+    return `${d.name}${d.name === ME ? ' (you)' : ''} - last started ${started(path.join(ROOT, d.name, 'alive'))}`;
   });
   return rows.join('\n');
 }
@@ -220,6 +230,7 @@ process.stdin.on('data', (chunk) => {
     if (!line) continue;
     let req;
     try { req = JSON.parse(line); } catch { continue; }
+    if (!req || typeof req !== 'object') continue;
     handle(req).then(
       (result) => { if (req.id !== undefined && result !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result }) + '\n'); },
       (e) => { if (req.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, error: { code: e.code || -32603, message: e.message } }) + '\n'); },
