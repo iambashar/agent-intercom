@@ -350,32 +350,93 @@ function recoverClaims(name) {
   for (const f of files) try { fs.renameSync(path.join(inbox, f), path.join(inbox, f.slice(0, -'.pushing'.length))); } catch {}
 }
 
-function main() {
-  fs.mkdirSync(ROOT, { recursive: true });
-  const local = (n) => /^(claude|codex|gemini)(\.|$)/.test(n);
-  for (const n of fs.readdirSync(ROOT)) if (local(n)) recoverClaims(n);
-  let watcher;
+// ---- Watching the mailbox ----
+// macOS and Windows watch the whole tree with one recursive watcher. Elsewhere Node builds that from one inotify watch
+// per file, every message in read/ included, until the per-user limit leaves some inboxes unwatched without an error.
+// So there only the folders where mail and agy sessions appear are watched. AGENT_MAIL_WATCH=dirs|recursive is for tests.
+const WATCH_DIRS = (process.env.AGENT_MAIL_WATCH || (/^(darwin|win32)$/.test(process.platform) ? 'recursive' : 'dirs')) === 'dirs';
+const watchers = new Map(); // folder -> its watcher
+const local = (n) => /^(claude|codex|gemini)(\.|$)/.test(n);
+
+function die(why) {
+  console.error(`agent-intercom pushd: ${why}`);
+  process.exit(1);
+}
+const checkRoot = () => { if (!fs.existsSync(ROOT)) die(`${ROOT} is gone, exiting; a restart creates it again`); };
+
+function agents() {
+  try { return fs.readdirSync(ROOT).filter(local); } catch (e) { checkRoot(); throw e; }
+}
+
+const scanSoon = (name) => setTimeout(() => scan(name), 150);
+// An agy session just registered: flush gemini (and gemini.*) mail that was waiting for one.
+const flushGemini = () => setTimeout(() => { for (const n of agents()) if (/^gemini(\.|$)/.test(n)) scan(n); }, 150);
+
+// Watches one folder, replacing its old watcher: that one is dead if the folder was deleted and created again.
+function watchDir(dir, onChange) {
+  watchers.get(dir)?.close();
+  watchers.delete(dir);
   try {
-    watcher = fs.watch(ROOT, { recursive: true }, (_ev, rel) => {
+    const w = fs.watch(dir, (_ev, f) => { checkRoot(); onChange(f || ''); });
+    w.on('error', (e) => { checkRoot(); die(`watch failed: ${e.message}`); });
+    watchers.set(dir, w);
+  } catch (e) {
+    if (e.code === 'ENOSPC' || e.code === 'EMFILE') die(`cannot watch ${dir} (${e.code}): out of inotify watches or instances; raise fs.inotify.max_user_watches or fs.inotify.max_user_instances with sysctl`);
+    if (dir === ROOT) { checkRoot(); die(`cannot watch ${dir}: ${e.message}`); }
+    if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') log(`cannot watch ${dir}: ${e.message}`);
+  }
+}
+
+// Callers scan after attaching, so a file written in between is found.
+function watchInside(name) {
+  const dir = path.join(ROOT, name);
+  watchDir(path.join(dir, 'inbox'), (f) => { if (f.endsWith('.json')) scanSoon(name); });
+  if (name === 'gemini') watchDir(path.join(dir, 'sessions'), (f) => { if (f.endsWith('.json')) flushGemini(); });
+}
+
+function watchAgent(name) {
+  watchDir(path.join(ROOT, name), (f) => {
+    if (f !== 'inbox' && f !== 'sessions') return;
+    watchInside(name);
+    name === 'gemini' ? flushGemini() : scanSoon(name);
+  });
+  watchInside(name);
+}
+
+function watchDirs() {
+  watchDir(ROOT, (f) => {
+    // An event for the root itself: it may have been deleted and created again already, so attach everything anew.
+    if (f === path.basename(ROOT)) { watchDirs(); for (const n of agents()) scanSoon(n); return; }
+    if (!local(f)) return;
+    watchAgent(f);
+    f === 'gemini' ? flushGemini() : scanSoon(f);
+  });
+  for (const n of agents()) watchAgent(n);
+}
+
+function watchTree() {
+  try {
+    const w = fs.watch(ROOT, { recursive: true }, (_ev, rel) => {
       if (!rel) return;
       const parts = rel.split(path.sep);
-      if (parts[1] === 'inbox' && rel.endsWith('.json') && local(parts[0])) setTimeout(() => scan(parts[0]), 150);
-      // An agy session just registered: flush gemini (and gemini.*) mail that was waiting for one.
-      if (parts[0] === 'gemini' && parts[1] === 'sessions' && rel.endsWith('.json')) {
-        setTimeout(() => {
-          for (const n of fs.readdirSync(ROOT)) if (/^gemini(\.|$)/.test(n)) scan(n);
-        }, 150);
-      }
+      if (parts[1] === 'inbox' && rel.endsWith('.json') && local(parts[0])) scanSoon(parts[0]);
+      if (parts[0] === 'gemini' && parts[1] === 'sessions' && rel.endsWith('.json')) flushGemini();
     });
+    w.on('error', (e) => die(`watch failed: ${e.message}`));
+    watchers.set(ROOT, w);
   } catch (e) {
     // Recursive fs.watch needs Node 20+ on Linux.
-    console.error(`agent-intercom pushd: cannot watch ${ROOT} recursively (${e.code || e.message}); Node 20 or newer is required`);
-    process.exit(1);
+    die(`cannot watch ${ROOT} recursively (${e.code || 'error'}): ${e.message}${e.code === 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM' ? '; Node 20 or newer is required' : ''}`);
   }
-  watcher.on('error', (e) => { console.error(`agent-intercom pushd: watch failed: ${e.message}`); process.exit(1); });
+}
+
+function main() {
+  fs.mkdirSync(ROOT, { recursive: true });
+  for (const n of agents()) recoverClaims(n);
+  WATCH_DIRS ? watchDirs() : watchTree();
   // Mail that arrived while the daemon was down.
-  for (const n of fs.readdirSync(ROOT)) if (local(n)) scan(n);
-  log(`agent-intercom pushd watching ${ROOT}`);
+  for (const n of agents()) scan(n);
+  log(`agent-intercom pushd watching ${ROOT}${WATCH_DIRS ? ` (${watchers.size} folder${watchers.size === 1 ? '' : 's'})` : ''}`);
 }
 
 if (require.main === module) main();
