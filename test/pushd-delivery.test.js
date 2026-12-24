@@ -201,8 +201,9 @@ test('a failed agy push does not put the message body in the log', async (t) => 
   await scan('gemini');
   fs.rmSync(m.file);
   fs.rmSync(nul.file);
-  assert.match(lines[0], /push failed, retry in 0\.1s: agentapi: exit code 3: bad token$/);
-  assert.match(lines[1], /push failed/);
+  const line = (x) => lines.find((l) => l.startsWith(x.id));
+  assert.match(line(m), /push failed, retry in 0\.1s: agentapi: exit code 3: bad token$/);
+  assert.match(line(nul), /push failed/);
   assert.ok(!lines.join('\n').includes('MARKER'), lines.join('\n'));
 });
 
