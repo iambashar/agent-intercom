@@ -139,3 +139,11 @@ test('agy-register.sh records the real working directory, and names the session 
   assert.strictEqual(r.record.cwd, real);
   assert.strictEqual(r.name, 'link');
 });
+
+test('agy-register.sh creates private folders', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-mode-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const mail = path.join(root, 'mail');
+  assert.strictEqual(register(t, { ...full, AGENT_MAIL_DIR: mail }).status, 0);
+  for (const d of [mail, path.join(mail, 'gemini', 'sessions')]) assert.strictEqual(fs.statSync(d).mode & 0o077, 0, d);
+});

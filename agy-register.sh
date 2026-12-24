@@ -8,8 +8,8 @@
 SELF=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
 AGENT=${AGENT_MAIL_AGY_NAME:-gemini}
 d=${AGENT_MAIL_DIR:-$HOME/.agent-mail}/$AGENT/sessions
-mkdir -p "$d"
 umask 077
+mkdir -p "$d"
 
 # Walk up the process tree to the agy process that owns this session.
 # /bin/ps is setuid root on macOS, so agy's sandbox refuses to run it; ask libproc
