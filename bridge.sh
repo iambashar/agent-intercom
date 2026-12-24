@@ -67,15 +67,17 @@ push_names() {
   echo "$names"
 }
 
-# LOCAL_AGENTS plus their session folders with mail on the remote. The folder names come from the other machine.
-# The file names are matched here, not there: zsh gives up on a pattern without a match.
+# LOCAL_AGENTS plus their session folders with mail on the remote. The folder names come from the other machine,
+# so they are checked here. One pattern for all agents: zsh gives up when any pattern has no match.
 pull_names() {
-  local list d names="$LOCAL_AGENTS"
+  local list d last="" names="$LOCAL_AGENTS"
   list=$($SSH "$HOST" "ls -d .agent-mail/*/inbox/*.json" 2>/dev/null)
   [ $? -eq 255 ] && return 1 # ssh itself failed; ls also fails when there is no mail
   while IFS= read -r d; do
     case "$d" in .agent-mail/*/inbox/*) ;; *) continue ;; esac
     d=${d#.agent-mail/}; d=${d%%/*}
+    [ "$d" = "$last" ] && continue
+    last=$d
     valid "$d" || continue
     case " $names " in *" $d "*) continue ;; esac
     [ "$(owner "$d" "$LOCAL_AGENTS")" -gt "$(owner "$d" "$REMOTE_AGENTS")" ] && names="$names $d"
