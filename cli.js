@@ -64,6 +64,8 @@ function serverCommand() {
 // Reports a failed step and lets the remaining ones run.
 const fail = (msg) => { console.log(msg); process.exitCode = 1; };
 
+const why = (r) => r.error?.message || r.stderr;
+
 const has = (bin) => spawnSync('which', [bin]).status === 0;
 
 function installClaude(name) {
@@ -71,7 +73,8 @@ function installClaude(name) {
   const { command, args } = serverCommand();
   spawnSync('claude', ['mcp', 'remove', '-s', 'user', 'agent-intercom'], { stdio: 'ignore' });
   const r = spawnSync('claude', ['mcp', 'add', '-s', 'user', 'agent-intercom', '-e', `AGENT_NAME=${name}`, '--', command, ...args], { encoding: 'utf8' });
-  console.log(r.status === 0 ? `claude: registered as "${name}" (user scope). Restart Claude Code.` : `claude: failed\n${r.stderr}`);
+  if (r.status !== 0) return fail(`claude: failed; any previous entry was already removed, so fix this and run install again\n${why(r)}`);
+  console.log(`claude: registered as "${name}" (user scope). Restart Claude Code.`);
 }
 
 const OURS = /^\s*\[\s*["']?mcp_servers["']?\s*\.\s*(?:agent-intercom|"agent-intercom"|'agent-intercom')\s*(?:\.\s*(.+?)\s*)?\]\s*(?:#.*)?$/;
@@ -141,7 +144,7 @@ function installGemini(name) {
   const { command, args } = serverCommand();
   spawnSync('agy', ['mcp', 'remove', 'agent-intercom'], { stdio: 'ignore' });
   const r = spawnSync('agy', ['mcp', 'add', '-e', `AGENT_NAME=${name}`, 'agent-intercom', '--', command, ...args], { encoding: 'utf8' });
-  if (r.status !== 0) return console.log(`gemini: failed\n${r.stderr}`);
+  if (r.status !== 0) return fail(`gemini: failed; any previous entry was already removed, so fix this and run install again\n${why(r)}`);
   // The hook lets each live agy session register itself so the push daemon can reach it. It is copied into the
   // mailbox because __dirname may be npx's cache, which npm can delete at any time.
   const script = path.join(ROOT, 'bin', 'agy-register.sh');
@@ -202,8 +205,10 @@ function pushInstall() {
     const uid = process.getuid();
     spawnSync('launchctl', ['bootout', `gui/${uid}`, LAUNCHD_PLIST], { stdio: 'ignore' });
     const r = spawnSync('launchctl', ['bootstrap', `gui/${uid}`, LAUNCHD_PLIST], { encoding: 'utf8' });
-    console.log(r.status === 0 ? `push: daemon running (launchd ${PUSH_LABEL}), log ${log}` : `push: launchctl failed\n${r.stderr}`);
+    if (r.status !== 0) return fail(`push: launchctl failed\n${why(r)}`);
+    console.log(`push: daemon running (launchd ${PUSH_LABEL}), log ${log}`);
   } else if (process.platform === 'linux') {
+    if (!has('systemctl')) return fail('push: there is no systemd here (systemctl not found), nothing was installed; run "agent-intercom push run" under another supervisor');
     fs.mkdirSync(path.dirname(SYSTEMD_UNIT), { recursive: true });
     fs.writeFileSync(SYSTEMD_UNIT, `[Unit]
 Description=agent-intercom push daemon
@@ -219,8 +224,9 @@ WantedBy=default.target
     // enable --now leaves a running daemon on the old code, so restart it; restart also starts a stopped one.
     let r = spawnSync('systemctl', ['--user', 'enable', 'agent-intercom-pushd.service'], { encoding: 'utf8' });
     if (r.status === 0) r = spawnSync('systemctl', ['--user', 'restart', 'agent-intercom-pushd.service'], { encoding: 'utf8' });
-    console.log(r.status === 0 ? 'push: daemon running (systemd --user agent-intercom-pushd)' : `push: systemctl failed\n${r.stderr}`);
-  } else console.log(`push: no service manager support for ${process.platform}; run "agent-intercom push run" yourself`);
+    if (r.status !== 0) return fail(`push: systemctl failed\n${why(r)}`);
+    console.log('push: daemon running (systemd --user agent-intercom-pushd)');
+  } else fail(`push: no service manager support for ${process.platform}; run "agent-intercom push run" yourself`);
 }
 
 function pushUninstall() {
@@ -230,9 +236,9 @@ function pushUninstall() {
     console.log('push: launchd daemon removed');
   }
   if (fs.existsSync(SYSTEMD_UNIT)) {
-    spawnSync('systemctl', ['--user', 'disable', '--now', 'agent-intercom-pushd.service'], { stdio: 'ignore' });
+    const r = spawnSync('systemctl', ['--user', 'disable', '--now', 'agent-intercom-pushd.service'], { encoding: 'utf8' });
     fs.unlinkSync(SYSTEMD_UNIT);
-    console.log('push: systemd unit removed');
+    console.log(`push: systemd unit removed${r.status === 0 ? '' : `, but systemctl could not stop it and the daemon may still be running\n${why(r)}`}`);
   }
 }
 
@@ -291,7 +297,7 @@ switch (help ? '--help' : cmd) {
     if (!only || only === 'codex') installCodex(opts['--codex-name'] || 'codex');
     if (!only || only === 'gemini') installGemini(opts['--gemini-name'] || 'gemini');
     if (opts['--push']) pushInstall();
-    console.log('\nWorks for you? A star helps others find it: https://github.com/iambashar/agent-intercom');
+    if (!process.exitCode) console.log('\nWorks for you? A star helps others find it: https://github.com/iambashar/agent-intercom');
     break;
   }
   case 'push':

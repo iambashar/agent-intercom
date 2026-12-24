@@ -215,3 +215,41 @@ test('an empty agy hooks.json counts as no hooks, and other hooks are kept', (t)
   assert.strictEqual(s.run(['uninstall']).code, 0);
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(f, 'utf8')), { mine: {} });
 });
+
+test('each failed step is reported, exits 1 and drops the closing line', (t) => {
+  for (const [platform, glob, says] of [
+    ['linux', 'claude mcp add*', /claude: failed.*previous entry.*removed.*\nboom/],
+    ['linux', 'agy mcp add*', /gemini: failed.*previous entry.*removed.*\nboom/],
+    ['linux', 'systemctl --user enable*', /systemctl failed\nboom/],
+    ['linux', 'systemctl --user restart*', /systemctl failed\nboom/],
+    ['darwin', 'launchctl bootstrap*', /launchctl failed\nboom/],
+  ]) {
+    const r = sandbox(t, { platform }).run(['install', '--push'], { fail: glob });
+    assert.match(r.out, says);
+    assert.strictEqual(r.code, 1, glob);
+    assert.doesNotMatch(r.out, /Works for you/);
+  }
+});
+
+test('steps that fail when nothing was installed before do not count as failures', (t) => {
+  for (const [platform, glob] of [['linux', '*mcp remove*'], ['darwin', 'launchctl bootout*']]) {
+    const r = sandbox(t, { platform }).run(['install', '--push'], { fail: glob });
+    assert.strictEqual(r.code, 0, r.all);
+    assert.match(r.out, /Works for you/);
+  }
+});
+
+test('push install without systemctl writes no unit and says what to do', (t) => {
+  const s = sandbox(t, { without: ['systemctl'] }), r = s.run(['push', 'install']);
+  assert.strictEqual(r.code, 1);
+  assert.match(r.out, /no systemd.*agent-intercom push run/);
+  assert.doesNotMatch(r.all, /undefined/);
+  assert.ok(!fs.existsSync(unit(s)));
+});
+
+test('push uninstall says when systemctl could not stop the daemon', (t) => {
+  const s = sandbox(t);
+  s.run(['push', 'install']);
+  assert.match(s.run(['push', 'uninstall'], { fail: 'systemctl*disable*' }).out, /may still be running\nboom/);
+  assert.ok(!fs.existsSync(unit(s)));
+});
