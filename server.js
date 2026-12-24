@@ -96,16 +96,24 @@ function drain() {
   for (const f of files) {
     // Rename first: whoever wins the rename (this or the push daemon's claim) is the one that delivers it.
     const dest = path.join(dir(ME, 'read'), f);
-    try { fs.renameSync(path.join(inbox, f), dest); } catch { continue; }
-    try { msgs.push(JSON.parse(fs.readFileSync(dest, 'utf8'))); } catch {}
+    try {
+      if (!fs.lstatSync(path.join(inbox, f)).isFile()) continue; // reading a FIFO would block forever
+      fs.renameSync(path.join(inbox, f), dest);
+    } catch { continue; }
+    try { msgs.push(show(JSON.parse(fs.readFileSync(dest, 'utf8')))); } catch { msgs.push(`[unreadable message, kept at ${dest}]`); }
   }
   return msgs;
 }
 
-const fmt = (msgs) =>
-  msgs.length
-    ? msgs.map((m) => `[${m.id}] from ${m.from}${m.reply_to ? ` (re ${m.reply_to})` : ''} at ${m.sent}:\n${m.body}`).join('\n\n---\n\n')
-    : 'no new messages';
+const str = (v) => typeof v === 'string' && v;
+
+// One message as text. Throws on anything that is not a message.
+function show(m) {
+  if (![m.id, m.from, m.body].every((v) => typeof v === 'string')) throw new Error('not a message');
+  return `[${m.id}] from ${m.from}${str(m.reply_to) ? ` (re ${m.reply_to})` : ''}${str(m.sent) ? ` at ${m.sent}` : ''}:\n${m.body}`;
+}
+
+const fmt = (msgs) => msgs.join('\n\n---\n\n') || 'no new messages';
 
 const waits = new Map(); // request id -> cancel function, for each mail_check that is still waiting
 

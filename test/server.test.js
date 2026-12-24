@@ -1,7 +1,7 @@
 // server.js on its own: edge cases of the three tools, with one MCP stdio process per agent.
 const test = require('node:test');
 const assert = require('node:assert');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -82,4 +82,24 @@ test('a waiting mail_check takes a new message before the push daemon can claim 
     assert.match((await got).text, new RegExp(`round ${i}`));
   }
   assert.ok(won, 'the daemon could claim the message in every round');
+});
+
+test('one bad inbox entry neither hides nor blocks the good messages', { timeout: 10000 }, async (t) => {
+  const dir = tmp(t);
+  const a = client(t, 'a', dir);
+  await a.rpc('ping');
+  const inbox = path.join(dir, 'a', 'inbox');
+  const put = (f, s) => fs.writeFileSync(path.join(inbox, f), s);
+  put('1-null.json', 'null');
+  put('2-broken.json', '{"id": "2-bro');
+  put('3-body.json', JSON.stringify({ id: '3-body', from: 'b', body: { text: 'hi' } }));
+  put('4-good.json', JSON.stringify({ id: '4-good', from: 'b', body: 'good body', reply_to: { x: 1 }, sent: 5 }));
+  const fifo = spawnSync('mkfifo', [path.join(inbox, '0-fifo.json')]).status === 0;
+  const answer = await Promise.race([a.call('mail_check'), sleep(3000)]);
+  assert.ok(answer, 'mail_check answered');
+  const parts = answer.text.split('\n\n---\n\n');
+  const kept = (f) => `[unreadable message, kept at ${path.join(dir, 'a', 'read', f)}]`;
+  assert.deepStrictEqual(parts, [kept('1-null.json'), kept('2-broken.json'), kept('3-body.json'), '[4-good] from b:\ngood body']);
+  for (const f of ['1-null.json', '2-broken.json', '3-body.json']) assert.ok(fs.existsSync(path.join(dir, 'a', 'read', f)), f);
+  assert.deepStrictEqual(fs.readdirSync(inbox), fifo ? ['0-fifo.json'] : []);
 });
