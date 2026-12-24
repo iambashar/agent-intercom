@@ -253,3 +253,18 @@ test('push uninstall says when systemctl could not stop the daemon', (t) => {
   assert.match(s.run(['push', 'uninstall'], { fail: 'systemctl*disable*' }).out, /may still be running\nboom/);
   assert.ok(!fs.existsSync(unit(s)));
 });
+
+test('the push service gets AGENT_MAIL_DIR and CLAUDE_CONFIG_DIR when they are set', (t) => {
+  for (const platform of ['linux', 'darwin']) {
+    const s = sandbox(t, { platform }), file = platform === 'linux' ? unit(s) : plist(s);
+    let r = s.run(['push', 'install']);
+    assert.ok(r.out.includes(`watching ${path.join(s.home, '.agent-mail')}, log `), r.out);
+    assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /AGENT_MAIL_DIR|CLAUDE_CONFIG_DIR/);
+    r = s.run(['push', 'install'], { env: { AGENT_MAIL_DIR: 'mail', CLAUDE_CONFIG_DIR: '/cc' } });
+    assert.ok(r.out.includes(`watching ${path.join(s.tmp, 'mail')}, log `), r.out);
+    const text = fs.readFileSync(file, 'utf8').replace(/["\n]/g, '');
+    for (const [k, v] of [['AGENT_MAIL_DIR', path.join(s.tmp, 'mail')], ['CLAUDE_CONFIG_DIR', '/cc']]) {
+      assert.ok(text.includes(platform === 'linux' ? `Environment=${k}=${v}` : `<key>${k}</key><string>${v}</string>`), text);
+    }
+  }
+});

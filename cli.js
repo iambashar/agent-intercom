@@ -187,6 +187,9 @@ function pushInstall() {
   const node = stableNode();
   const script = path.join(__dirname, 'pushd.js');
   const envPath = [path.dirname(node), path.join(os.homedir(), '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'].join(':');
+  // A login service does not see the shell's environment, so pass on what pushd.js reads.
+  const env = { PATH: envPath };
+  for (const k of ['AGENT_MAIL_DIR', 'CLAUDE_CONFIG_DIR']) if (process.env[k]) env[k] = path.resolve(process.env[k]);
   if (process.platform === 'darwin') {
     const log = path.join(os.homedir(), 'Library', 'Logs', 'agent-intercom-pushd.log');
     fs.mkdirSync(path.dirname(LAUNCHD_PLIST), { recursive: true });
@@ -197,7 +200,7 @@ function pushInstall() {
   <key>ProgramArguments</key><array><string>${node}</string><string>${script}</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>EnvironmentVariables</key><dict><key>PATH</key><string>${envPath}</string></dict>
+  <key>EnvironmentVariables</key><dict>${Object.entries(env).map(([k, v]) => `<key>${k}</key><string>${v}</string>`).join('')}</dict>
   <key>StandardOutPath</key><string>${log}</string>
   <key>StandardErrorPath</key><string>${log}</string>
 </dict></plist>
@@ -206,7 +209,7 @@ function pushInstall() {
     spawnSync('launchctl', ['bootout', `gui/${uid}`, LAUNCHD_PLIST], { stdio: 'ignore' });
     const r = spawnSync('launchctl', ['bootstrap', `gui/${uid}`, LAUNCHD_PLIST], { encoding: 'utf8' });
     if (r.status !== 0) return fail(`push: launchctl failed\n${why(r)}`);
-    console.log(`push: daemon running (launchd ${PUSH_LABEL}), log ${log}`);
+    console.log(`push: daemon running (launchd ${PUSH_LABEL}), watching ${path.resolve(ROOT)}, log ${log}`);
   } else if (process.platform === 'linux') {
     if (!has('systemctl')) return fail('push: there is no systemd here (systemctl not found), nothing was installed; run "agent-intercom push run" under another supervisor');
     fs.mkdirSync(path.dirname(SYSTEMD_UNIT), { recursive: true });
@@ -215,7 +218,7 @@ Description=agent-intercom push daemon
 
 [Service]
 ExecStart=${node} ${script}
-Environment=PATH=${envPath}
+${Object.entries(env).map(([k, v]) => `Environment=${k}=${v}`).join('\n')}
 Restart=always
 
 [Install]
@@ -225,7 +228,7 @@ WantedBy=default.target
     let r = spawnSync('systemctl', ['--user', 'enable', 'agent-intercom-pushd.service'], { encoding: 'utf8' });
     if (r.status === 0) r = spawnSync('systemctl', ['--user', 'restart', 'agent-intercom-pushd.service'], { encoding: 'utf8' });
     if (r.status !== 0) return fail(`push: systemctl failed\n${why(r)}`);
-    console.log('push: daemon running (systemd --user agent-intercom-pushd)');
+    console.log(`push: daemon running (systemd --user agent-intercom-pushd), watching ${path.resolve(ROOT)}, log journalctl --user -u agent-intercom-pushd`);
   } else fail(`push: no service manager support for ${process.platform}; run "agent-intercom push run" yourself`);
 }
 
