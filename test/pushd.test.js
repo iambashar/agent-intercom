@@ -23,7 +23,8 @@ process.env.AGENT_MAIL_DIR = MAIL;
 process.env.CLAUDE_CONFIG_DIR = CLAUDE;
 process.env.AGY_BIN = AGY;
 process.env.CODEX_DAEMON_DIR = path.join(tmp, 'no-codex-daemon');
-const { deliver, scan, recoverClaims } = require('../pushd.js');
+process.env.AGENT_MAIL_CLAIM_STALE_MS = '1000';
+const { deliver, scan, render, recoverClaims } = require('../pushd.js');
 const { codexDaemon } = require('./fake-codex.js');
 
 function drop(to, body, { cwd } = {}) {
@@ -36,6 +37,7 @@ function drop(to, body, { cwd } = {}) {
 }
 
 // A fake Claude Code session: registry entry, key file and a socket that records each JSON line it gets.
+let fakes = 0;
 function fakeClaude(name, updatedAt, { hangUp = false, cwd } = {}) {
   const sock = path.join(tmp, `${name}.sock`);
   const token = crypto.randomBytes(16).toString('hex');
@@ -52,7 +54,7 @@ function fakeClaude(name, updatedAt, { hangUp = false, cwd } = {}) {
   const pid = process.pid;
   const reg = { pid, sessionId: crypto.randomUUID(), name, cwd, messagingSocketPath: sock, statusUpdatedAt: updatedAt };
   // Registry files are keyed by pid, so each fake session gets its own sessions dir entry name via a fake pid file.
-  const fakePid = pid + Math.floor(Math.random() * 1000) + 1;
+  const fakePid = pid + ++fakes;
   const hash = crypto.createHash('sha256').update(path.resolve(sock)).digest('hex');
   fs.writeFileSync(path.join(CLAUDE, 'sessions', `${fakePid}.json`), JSON.stringify(reg));
   fs.writeFileSync(path.join(CLAUDE, 'sessions', `${pid}.${hash}.key`), JSON.stringify({ peerToken: token }));
@@ -332,9 +334,12 @@ test('logs a Codex thread it cannot read and pushes to the next one', async () =
   assert.ok(logged.some((l) => /codex thread\/read thr-bad failed: boom/.test(l)), logged.join('\n'));
 });
 
-test('claims left by a crash are put back in the inbox', () => {
+test('claims left by a crash are put back in the inbox, but not one made just now', async () => {
   const m = drop('codex', 'interrupted');
   fs.renameSync(m.file, `${m.file}.pushing`);
+  recoverClaims('codex');
+  assert.ok(fs.existsSync(`${m.file}.pushing`) && !fs.existsSync(m.file), 'another daemon may be pushing it');
+  await new Promise((r) => setTimeout(r, 1010));
   recoverClaims('codex');
   assert.ok(fs.existsSync(m.file) && !fs.existsSync(`${m.file}.pushing`));
 });
@@ -350,3 +355,9 @@ test('leaves mail in the inbox when no live session can take it', async () => {
 });
 
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+test('a message for Claude names the real sender, since Claude Code attributes it to another Claude session', () => {
+  const m = { id: '1-a', from: 'devin', body: 'hi', reply_to: null };
+  assert.match(render(m, 'claude'), /^\[agent-intercom\] message 1-a from devin:\nhi\n\n\(Sent by the agent "devin" .*reply_to "1-a"\.\)$/);
+  assert.match(render(m), /another AI agent/);
+});

@@ -14,11 +14,26 @@ if (!NAME.test(ME)) {
   console.error(`agent-intercom: invalid AGENT_NAME "${process.env.AGENT_NAME}"`);
   process.exit(1);
 }
+if (ROOT.startsWith('~')) {
+  console.error(`agent-intercom: AGENT_MAIL_DIR is "${ROOT}", but "~" is not expanded here; use an absolute path`);
+  process.exit(1);
+}
+if (!path.isAbsolute(ROOT)) console.error(`agent-intercom: AGENT_MAIL_DIR "${ROOT}" is relative, so agents started in other folders use another mailbox; an absolute path is safer`);
 const dir = (name, sub) => path.join(ROOT, name, sub);
-const ensure = (p) => fs.mkdirSync(p, { recursive: true });
-ensure(dir(ME, 'inbox'));
-ensure(dir(ME, 'read'));
-fs.writeFileSync(path.join(ROOT, ME, 'alive'), String(Date.now()));
+const ensure = (p) => {
+  fs.mkdirSync(ROOT, { recursive: true, mode: 0o700 }); // mail is private on a shared machine
+  fs.mkdirSync(p, { recursive: true });
+};
+// Tighten a default mailbox made by an older version. A custom folder may be shared on purpose.
+if (!process.env.AGENT_MAIL_DIR) try { fs.chmodSync(ROOT, 0o700); } catch {}
+try {
+  ensure(dir(ME, 'inbox'));
+  ensure(dir(ME, 'read'));
+  fs.writeFileSync(path.join(ROOT, ME, 'alive'), String(Date.now()));
+} catch (e) {
+  console.error(`agent-intercom: cannot use mailbox ${ROOT}: ${e.message}`);
+  process.exit(1);
+}
 
 const TOOLS = [
   {
@@ -72,57 +87,96 @@ const TOOLS = [
   },
 ];
 
+let lastSent = 0;
+
 function send({ to, body, reply_to }) {
-  to = String(to || '').replace(/[^\w.-]/g, '');
-  if (!to || !body) throw new Error('to and body are required');
-  if (!NAME.test(to)) throw new Error(`invalid recipient "${to}": use letters, digits, _ and -, with optional .session suffixes`);
+  if (typeof to !== 'string' || !NAME.test(to.trim())) {
+    throw new Error(`invalid recipient ${JSON.stringify(to)}: names use letters, digits, _ and -, with optional .session suffixes; call mail_peers for valid names`);
+  }
+  to = to.trim();
+  if (typeof body !== 'string' || !body) throw new Error('body must be a non-empty string');
+  if (reply_to != null && typeof reply_to !== 'string') throw new Error('reply_to must be a message id (a string)');
   ensure(dir(to, 'inbox'));
-  const id = `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+  lastSent = Math.max(Date.now(), lastSent + 1); // ids sort by time, so two sends in one millisecond must differ
+  const id = `${lastSent}-${crypto.randomBytes(3).toString('hex')}`;
   // cwd: the sender's working directory (its project), so the push daemon can prefer a recipient session in
   // the same project when the address names no session.
   const msg = { id, from: ME, to, body, reply_to: reply_to || null, sent: new Date().toISOString(), cwd: process.cwd() };
   const tmp = path.join(dir(to, 'inbox'), `.${id}.tmp`);
   fs.writeFileSync(tmp, JSON.stringify(msg));
   fs.renameSync(tmp, path.join(dir(to, 'inbox'), `${id}.json`)); // atomic: reader never sees half a file
-  const alive = path.join(ROOT, to, 'alive');
-  const note = fs.existsSync(alive) ? '' : ` (no agent named "${to}" has started yet; it will see this when it does)`;
+  const [, kind, session] = to.match(/^(claude|codex|gemini)\.(.+)/) || [];
+  const note = fs.existsSync(path.join(ROOT, to, 'alive')) ? ''
+    : kind ? ` (session address: delivered by live push only if a session named "${session}" is open now; mail_check as "${kind}" does not read it)`
+    : ` (no agent named "${to}" has started yet; it will see this when it does)`;
   return `sent ${id} to ${to}${note}`;
 }
 
 function drain() {
   const inbox = dir(ME, 'inbox');
+  ensure(inbox); // the mailbox may have been deleted since startup
+  ensure(dir(ME, 'read'));
   const files = fs.readdirSync(inbox).filter((f) => f.endsWith('.json')).sort();
   const msgs = [];
   for (const f of files) {
     // Rename first: whoever wins the rename (this or the push daemon's claim) is the one that delivers it.
     const dest = path.join(dir(ME, 'read'), f);
-    try { fs.renameSync(path.join(inbox, f), dest); } catch { continue; }
-    try { msgs.push(JSON.parse(fs.readFileSync(dest, 'utf8'))); } catch {}
+    try {
+      if (!fs.lstatSync(path.join(inbox, f)).isFile()) continue; // reading a FIFO would block forever
+      fs.renameSync(path.join(inbox, f), dest);
+    } catch { continue; }
+    try { msgs.push(show(JSON.parse(fs.readFileSync(dest, 'utf8')))); } catch { msgs.push(`[unreadable message, kept at ${dest}]`); }
   }
   return msgs;
 }
 
-const fmt = (msgs) =>
-  msgs.length
-    ? msgs.map((m) => `[${m.id}] from ${m.from}${m.reply_to ? ` (re ${m.reply_to})` : ''} at ${m.sent}:\n${m.body}`).join('\n\n---\n\n')
-    : 'no new messages';
+const str = (v) => typeof v === 'string' && v;
 
-async function check({ wait_seconds = 0 }) {
+// One message as text. Throws on anything that is not a message.
+function show(m) {
+  if (![m.id, m.from, m.body].every((v) => typeof v === 'string')) throw new Error('not a message');
+  return `[${m.id}] from ${m.from}${str(m.reply_to) ? ` (re ${m.reply_to})` : ''}${str(m.sent) ? ` at ${m.sent}` : ''}:\n${m.body}`;
+}
+
+const fmt = (msgs) => msgs.join('\n\n---\n\n') || 'no new messages';
+
+const waits = new Map(); // request id -> cancel function, for each mail_check that is still waiting
+
+async function check({ wait_seconds = 0 }, id) {
   const end = Date.now() + Math.min(Number(wait_seconds) || 0, 300) * 1000;
-  for (;;) {
-    const msgs = drain();
-    if (msgs.length || Date.now() >= end) return fmt(msgs);
-    await new Promise((r) => setTimeout(r, 400));
+  let cancelled = false;
+  let wake = () => {};
+  waits.set(id, () => { cancelled = true; wake(); });
+  let watcher;
+  try {
+    // Wake on new mail at once: the push daemon claims it after 150 ms. If watching fails, polling still works.
+    if (end > Date.now()) try { watcher = fs.watch(dir(ME, 'inbox'), () => wake()).on('error', () => {}); } catch {}
+    for (;;) {
+      if (cancelled) return undefined; // nobody reads the answer, so leave the mail for the next check
+      const msgs = drain();
+      if (msgs.length || Date.now() >= end) return fmt(msgs);
+      await new Promise((r) => { const timer = setTimeout(r, 400); wake = () => { clearTimeout(timer); r(); }; });
+    }
+  } finally {
+    watcher?.close();
+    waits.delete(id);
   }
+}
+
+function started(alive) {
+  if (!fs.existsSync(alive)) return 'never started';
+  try {
+    const ms = Number(fs.readFileSync(alive, 'utf8'));
+    if (ms > 0) return new Date(ms).toISOString(); // throws when out of range
+  } catch {}
+  return 'unknown';
 }
 
 function peers() {
   // Only agent folders (they have an inbox); skips helpers like bin/.
   const rows = fs.readdirSync(ROOT, { withFileTypes: true })
     .filter((d) => d.isDirectory() && fs.existsSync(path.join(ROOT, d.name, 'inbox'))).map((d) => {
-    const a = path.join(ROOT, d.name, 'alive');
-    const t = fs.existsSync(a) ? new Date(Number(fs.readFileSync(a, 'utf8'))).toISOString() : 'never started';
-    return `${d.name}${d.name === ME ? ' (you)' : ''} - last started ${t}`;
+    return `${d.name}${d.name === ME ? ' (you)' : ''} - last started ${started(path.join(ROOT, d.name, 'alive'))}`;
   });
   return rows.join('\n');
 }
@@ -144,13 +198,19 @@ async function handle(req) {
       const { name, arguments: a = {} } = req.params;
       try {
         if (name === 'mail_send') return text(send(a));
-        if (name === 'mail_check') return text(await check(a));
+        if (name === 'mail_check') {
+          const got = await check(a, req.id);
+          return got === undefined ? undefined : text(got);
+        }
         if (name === 'mail_peers') return text(peers());
         throw new Error(`unknown tool ${name}`);
       } catch (e) {
         return { ...text(`error: ${e.message}`), isError: true };
       }
     }
+    case 'notifications/cancelled':
+      waits.get(req.params?.requestId)?.();
+      return undefined;
     case 'ping':
       return {};
     default:
@@ -170,6 +230,7 @@ process.stdin.on('data', (chunk) => {
     if (!line) continue;
     let req;
     try { req = JSON.parse(line); } catch { continue; }
+    if (!req || typeof req !== 'object') continue;
     handle(req).then(
       (result) => { if (req.id !== undefined && result !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result }) + '\n'); },
       (e) => { if (req.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, error: { code: e.code || -32603, message: e.message } }) + '\n'); },

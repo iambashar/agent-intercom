@@ -16,7 +16,7 @@ function frame(op, payload) {
   return Buffer.concat([h, m, p]);
 }
 
-function connect(sock) {
+function connect(sock, timeoutMs = 15000) {
   return new Promise((res, rej) => {
     const c = net.createConnection(sock);
     let buf = Buffer.alloc(0), open = false, parts = null, closed = false;
@@ -24,15 +24,19 @@ function connect(sock) {
     const shut = (err) => {
       if (closed) return;
       closed = true;
+      clearTimeout(timer);
       if (!open) rej(err);
       for (const f of closers) f(err);
       c.destroy();
     };
+    // A frozen daemon still accepts connections, so waiting for the upgrade needs its own limit.
+    const timer = setTimeout(() => shut(new Error('codex daemon WebSocket upgrade timed out')), timeoutMs);
     const api = {
-      send: (o) => { if (!closed) c.write(frame(1, JSON.stringify(o))); },
+      // False when the connection is already gone and nothing was written.
+      send: (o) => { if (closed || !c.writable) return false; c.write(frame(1, JSON.stringify(o))); return true; },
       on: (f) => handlers.push(f),
       onClose: (f) => closers.push(f),
-      close: () => { if (!closed) { c.write(frame(8, '')); c.end(); } closed = true; },
+      close: () => { if (!closed) { c.write(frame(8, '')); c.end(); setTimeout(() => c.destroy(), 500).unref(); } closed = true; },
     };
     c.on('connect', () => c.write(`GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString('base64')}\r\nSec-WebSocket-Version: 13\r\n\r\n`));
     c.on('data', (d) => {
@@ -42,6 +46,7 @@ function connect(sock) {
         if (i < 0) return;
         if (!/^HTTP\/1\.1 101/.test(buf.slice(0, i).toString())) return shut(new Error('codex daemon refused the WebSocket upgrade'));
         open = true;
+        clearTimeout(timer);
         buf = buf.slice(i + 4);
         res(api);
       }
@@ -74,10 +79,21 @@ function connect(sock) {
   });
 }
 
+// The default path has a predictable name in world-writable /tmp, so another user could have created it first.
+// Returns why the directory cannot be trusted, or null.
+function foreignDir(st, uid) {
+  if (!st.isDirectory()) return 'is not a directory'; // from lstat, so this covers symlinks
+  return st.uid === uid ? null : 'belongs to another user';
+}
+
 // Candidate sockets, most likely first. The app-server's socket has a <name>.lock next to it. Other sockets in the
 // directory can belong to helpers (Codex 0.171 runs `app-server daemon pid-update-loop`) that close every connection.
 function daemonSocks() {
   const d = process.env.CODEX_DAEMON_DIR || path.join('/tmp', `codex-daemon-${process.getuid()}`);
+  if (!process.env.CODEX_DAEMON_DIR) {
+    const why = foreignDir(fs.lstatSync(d), process.getuid());
+    if (why) throw new Error(`no codex app-server daemon: ${d} ${why}`);
+  }
   const names = fs.readdirSync(d);
   const socks = names.filter((x) => !x.endsWith('.lock'));
   if (!socks.length) throw new Error(`no codex app-server daemon socket in ${d}`);
@@ -97,22 +113,30 @@ async function session({ sock, timeoutMs = 15000 } = {}) {
     }
     throw err;
   }
-  const ws = await connect(sock);
+  const ws = await connect(sock, timeoutMs);
   let id = 0;
   const pend = new Map();
-  ws.on((m) => { const p = pend.get(m.id); if (p) { pend.delete(m.id); clearTimeout(p.timer); p.resolve(m); } });
+  ws.on((m) => {
+    if (!m || typeof m !== 'object' || 'method' in m) return; // the daemon's own requests can reuse our ids
+    const p = pend.get(m.id);
+    if (p) { pend.delete(m.id); clearTimeout(p.timer); p.resolve(m); }
+  });
   ws.onClose((err) => { for (const p of pend.values()) { clearTimeout(p.timer); p.reject(err); } pend.clear(); });
   const call = (method, params) => new Promise((resolve, reject) => {
     const i = ++id;
     const timer = setTimeout(() => { pend.delete(i); reject(new Error(`codex ${method} timed out`)); }, timeoutMs);
     pend.set(i, { resolve, reject, timer });
-    ws.send({ jsonrpc: '2.0', id: i, method, params });
+    if (ws.send({ jsonrpc: '2.0', id: i, method, params })) return;
+    pend.delete(i);
+    clearTimeout(timer);
+    reject(Object.assign(new Error(`codex ${method} not sent: the daemon connection is closed`), { sent: false }));
   });
   try {
-    await call('initialize', { clientInfo: { name: 'agent-intercom', version: '0' } });
+    const r = await call('initialize', { clientInfo: { name: 'agent-intercom', version: '0' } });
+    if (r.error) throw new Error(`codex initialize: ${r.error.message}`);
   } catch (e) { ws.close(); throw e; }
   ws.send({ jsonrpc: '2.0', method: 'initialized' });
   return { call, close: () => ws.close() };
 }
 
-module.exports = { connect, daemonSock, daemonSocks, session };
+module.exports = { connect, daemonSock, daemonSocks, foreignDir, session };

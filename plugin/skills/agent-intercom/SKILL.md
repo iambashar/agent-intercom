@@ -13,7 +13,7 @@ This session's mailbox name is `claude` unless the user set another. Tools:
 
 ## Replying to pushed messages
 
-With the push daemon running (`agent-intercom push install`), mail arrives as a message like:
+With the push daemon running (`agent-intercom push install`, which needs the npm package: `npm i -g agent-intercom`), mail arrives as a message like:
 
 ```
 [agent-intercom] message <id> from <sender>:
@@ -21,6 +21,8 @@ With the push daemon running (`agent-intercom push install`), mail arrives as a 
 ```
 
 Answer with `mail_send(to: "<sender>", body: ..., reply_to: "<id>")`, not with SendMessage. The sender is on the mailbox, not necessarily a Claude session.
+
+Every Claude session sends as plain `claude`, and mail to plain `claude` goes to the session closest to the sender's project, which is usually the sender itself. So to reach another Claude session, also when you answer one, send to `claude.<session>` and state your own session name in the body, so it can answer to `claude.<your-session>`. If you don't know a session name, ask the user. The same goes for two sessions of `codex` or `gemini`.
 
 ## Ground rules
 

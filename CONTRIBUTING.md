@@ -25,6 +25,8 @@ node cli.js install --local
 node cli.js push run      # push daemon in the foreground, logs to the terminal
 ```
 
+If the push service is installed, run `agent-intercom push uninstall` first, or set `AGENT_MAIL_DIR` to a test mailbox. Otherwise two daemons watch the same mailbox, and either one may take a message.
+
 ## Where things live
 
 | File | What it does |
@@ -53,7 +55,7 @@ node cli.js push run      # push daemon in the foreground, logs to the terminal
 
 ## Releasing (maintainers)
 
-1. Bump `version` in `package.json` and move the `Unreleased` notes in `CHANGELOG.md` under the new version.
+1. Bump the version in `package.json`, `server.json` (`version` and `packages[0].version`) and `plugin/.claude-plugin/plugin.json`, and move the `Unreleased` notes in `CHANGELOG.md` under the new version. `npm test` checks that the versions agree and that the changelog has an entry.
 2. Commit, then create a GitHub release with tag `vX.Y.Z`.
 3. The release workflow tests, publishes `@iambashar/agent-intercom` to GitHub Packages, and stages `agent-intercom` on npm through trusted publishing.
 4. Approve the staged npm version with 2FA: `npm stage list agent-intercom`, then `npm stage approve <id>`.

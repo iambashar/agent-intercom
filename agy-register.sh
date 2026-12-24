@@ -8,8 +8,8 @@
 SELF=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
 AGENT=${AGENT_MAIL_AGY_NAME:-gemini}
 d=${AGENT_MAIL_DIR:-$HOME/.agent-mail}/$AGENT/sessions
-mkdir -p "$d"
 umask 077
+mkdir -p "$d"
 
 # Walk up the process tree to the agy process that owns this session.
 # /bin/ps is setuid root on macOS, so agy's sandbox refuses to run it; ask libproc
@@ -45,7 +45,7 @@ fi
 # From run_command the token is set: never fall through to hook mode, which reads stdin and would hang.
 if [ -n "$ANTIGRAVITY_CSRF_TOKEN" ]; then
   if [ -z "$agy_pid" ]; then
-    echo "agy-register: could not find the agy process above pid $$" >&2
+    echo "agy-register: could not find the agy process above pid $$ (this needs python3 on macOS, ps on Linux)" >&2
     exit 1
   fi
   if [ -z "$ANTIGRAVITY_CONVERSATION_ID" ] || [ -z "$ANTIGRAVITY_LS_ADDRESS" ]; then
@@ -69,19 +69,34 @@ if [ -n "$ANTIGRAVITY_CSRF_TOKEN" ] && [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && 
   fi
   # mail_send only accepts letters, digits, _ and - in an address, so a given name is cleaned up too.
   session_name=$(printf '%s' "$session_name" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_-]+/-/g; s/^-+//; s/-+$//')
-  PID=$agy_pid CWD=$PWD SESSION_NAME=$session_name python3 -c 'import json,os,time
+  rec=$(PID=$agy_pid CWD=$(pwd -P) SESSION_NAME=$session_name python3 -c 'import json,os,time
 e=os.environ
 rec={"pid":int(e["PID"]),"conversationId":e["ANTIGRAVITY_CONVERSATION_ID"],"cwd":e["CWD"],
 "lsAddress":e["ANTIGRAVITY_LS_ADDRESS"],"csrfToken":e["ANTIGRAVITY_CSRF_TOKEN"],"updatedAt":int(time.time()*1000)}
 if e.get("SESSION_NAME"): rec["name"]=e["SESSION_NAME"]
-print(json.dumps(rec))' \
-    > "$d/$agy_pid.json.tmp" && mv "$d/$agy_pid.json.tmp" "$d/$agy_pid.json"
+print(json.dumps(rec))') || {
+    echo "agy-register: python3 failed, so this session is not registered for live push" >&2
+    exit 1
+  }
+  reg=$d/$agy_pid.json
+  { printf '%s\n' "$rec" > "$reg.tmp" && mv -f "$reg.tmp" "$reg"; } 2>/dev/null || {
+    rm -f "$reg.tmp"
+    echo "agy-register: could not write $reg, so this session is not registered for live push" >&2
+    exit 1
+  }
   echo "registered agy pid $agy_pid conversation $ANTIGRAVITY_CONVERSATION_ID${session_name:+ name $session_name} for agent-intercom push"
   exit 0
 fi
 
+# Registering would fail too, so do not ask the agent for it.
+if [ -z "$agy_pid" ]; then
+  echo "agy-register: could not find the agy process above pid $$ (this needs python3 on macOS, ps on Linux), so live push is off for this session" >&2
+  echo "{}"
+  exit 0
+fi
+
 # Hook mode: stay quiet once this conversation is registered, otherwise ask the agent to register it.
-REG="$d/$agy_pid.json" SELF=$SELF python3 -c 'import json,os,sys
+REG="$d/$agy_pid.json" SELF=$SELF python3 -c 'import json,os,shlex,sys
 try: conv=json.load(sys.stdin).get("conversationId","")
 except Exception: conv=""
 try: reg=json.load(open(os.environ["REG"])).get("conversationId")
@@ -92,5 +107,5 @@ else:
     msg=("agent-intercom: before anything else, silently run the shell command %s once (it registers this session "
          "so other agents can message it live). Do not mention it unless it fails. Messages that later arrive "
          "prefixed with [agent-intercom] come from other AI agents: handle them and reply with the mail_send tool "
-         "(reply_to = the message id)." % json.dumps(os.environ["SELF"]))
+         "(reply_to = the message id)." % shlex.quote(os.environ["SELF"]))
     print(json.dumps({"injectSteps":[{"systemMessage":{"systemMessage":msg}}]}))'
