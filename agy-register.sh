@@ -69,7 +69,7 @@ if [ -n "$ANTIGRAVITY_CSRF_TOKEN" ] && [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && 
   fi
   # mail_send only accepts letters, digits, _ and - in an address, so a given name is cleaned up too.
   session_name=$(printf '%s' "$session_name" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_-]+/-/g; s/^-+//; s/-+$//')
-  rec=$(PID=$agy_pid CWD=$PWD SESSION_NAME=$session_name python3 -c 'import json,os,time
+  rec=$(PID=$agy_pid CWD=$(pwd -P) SESSION_NAME=$session_name python3 -c 'import json,os,time
 e=os.environ
 rec={"pid":int(e["PID"]),"conversationId":e["ANTIGRAVITY_CONVERSATION_ID"],"cwd":e["CWD"],
 "lsAddress":e["ANTIGRAVITY_LS_ADDRESS"],"csrfToken":e["ANTIGRAVITY_CSRF_TOKEN"],"updatedAt":int(time.time()*1000)}

@@ -128,3 +128,14 @@ test('agy-register.sh asks for nothing when it cannot find the agy process', (t)
   assert.strictEqual(reg.status, 1, reg.stdout);
   assert.match(reg.stderr, /could not find the agy process .*python3 on macOS.*ps on Linux/);
 });
+
+test('agy-register.sh records the real working directory, and names the session after the one it was started in', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agy-link-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const real = path.join(root, 'real'), link = path.join(root, 'link');
+  fs.mkdirSync(real);
+  fs.symlinkSync(real, link);
+  const r = register(t, { ...full, PWD: link }, { cwd: link }); // a shell keeps the symlink in $PWD
+  assert.strictEqual(r.record.cwd, real);
+  assert.strictEqual(r.name, 'link');
+});
