@@ -41,7 +41,7 @@ if (kind === 'myagent') {
 - Return `null` when there's nowhere to deliver. Don't throw; the mail just waits for `mail_check`.
 - If the target holds a connection open, return `close()` as well (see `codexTarget`).
 
-Finally, add the name to the `local` regex in `main()` so the daemon watches that inbox.
+Finally, add the name to the `local` regex so the daemon watches that inbox.
 
 ## 3. Tests
 

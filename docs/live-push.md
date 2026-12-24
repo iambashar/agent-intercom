@@ -11,7 +11,7 @@
 
 and hands it to the recipient's open session.
 
-Before pushing, the daemon claims the file by renaming it to `<id>.json.pushing`, which `mail_check` ignores. Each message is then delivered either by the push, or by `mail_check` if the agent got there first. A `mail_check` that is already waiting takes a new message before the daemon claims it. On success the claimed file moves to `read/`. On failure it goes back to `inbox/` and is retried after 30 seconds, then at doubling intervals up to 10 minutes. On SIGTERM the daemon finishes the push in flight before it exits. If it crashes mid-push, the claim it leaves behind is put back in the inbox once it is two minutes old. Younger claims are left alone, because another daemon may still be working on them.
+Before pushing, the daemon claims the file by renaming it to `<id>.json.pushing`, which `mail_check` ignores. Each message is then delivered either by the push, or by `mail_check` if the agent got there first. A `mail_check` that is already waiting usually takes a new message before the daemon claims it. On success the claimed file moves to `read/`. On failure it goes back to `inbox/` and is retried after 30 seconds, then at doubling intervals up to 10 minutes. On SIGTERM the daemon lets the push in flight finish before it exits, waiting up to 3 seconds. If it crashes mid-push, the claim it leaves behind is put back in the inbox once it is two minutes old. Younger claims are left alone, because another daemon may still be working on them.
 
 A message can arrive a second time, for example when:
 
