@@ -79,10 +79,21 @@ function connect(sock, timeoutMs = 15000) {
   });
 }
 
+// The default path has a predictable name in world-writable /tmp, so another user could have created it first.
+// Returns why the directory cannot be trusted, or null.
+function foreignDir(st, uid) {
+  if (!st.isDirectory()) return 'is not a directory'; // from lstat, so this covers symlinks
+  return st.uid === uid ? null : 'belongs to another user';
+}
+
 // Candidate sockets, most likely first. The app-server's socket has a <name>.lock next to it. Other sockets in the
 // directory can belong to helpers (Codex 0.171 runs `app-server daemon pid-update-loop`) that close every connection.
 function daemonSocks() {
   const d = process.env.CODEX_DAEMON_DIR || path.join('/tmp', `codex-daemon-${process.getuid()}`);
+  if (!process.env.CODEX_DAEMON_DIR) {
+    const why = foreignDir(fs.lstatSync(d), process.getuid());
+    if (why) throw new Error(`no codex app-server daemon: ${d} ${why}`);
+  }
   const names = fs.readdirSync(d);
   const socks = names.filter((x) => !x.endsWith('.lock'));
   if (!socks.length) throw new Error(`no codex app-server daemon socket in ${d}`);
@@ -128,4 +139,4 @@ async function session({ sock, timeoutMs = 15000 } = {}) {
   return { call, close: () => ws.close() };
 }
 
-module.exports = { connect, daemonSock, daemonSocks, session };
+module.exports = { connect, daemonSock, daemonSocks, foreignDir, session };
