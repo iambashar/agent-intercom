@@ -3,6 +3,7 @@
 #   here -> remote : messages addressed to REMOTE_AGENTS are moved to the remote mailbox.
 #   remote -> here : messages addressed to LOCAL_AGENTS are moved to this mailbox.
 # rsync writes a temp file and renames, so a reader never sees a half-written message.
+# -rt, not -a: symlinks, FIFOs and folder modes stay on the side they are on.
 # Usage: BRIDGE_HOST=myserver REMOTE_AGENTS="claude-gpu" bridge.sh        loop forever (launchd/systemd)
 #        ... bridge.sh once                                               one pass, then exit (testing)
 # The remote mailbox is ~/.agent-mail on BRIDGE_HOST; any ssh config alias or ProxyJump works.
@@ -77,7 +78,7 @@ pass() {
     n=$(ls "$LOCAL/$a/inbox"/*.json | wc -l | tr -d ' ')
     # rsync 3 creates only the last folder of a path.
     case " $REMOTE_AGENTS " in *" $a "*) ;; *) $SSH "$HOST" "mkdir -p .agent-mail/$a/inbox .agent-mail/$a/read" 2>/dev/null ;; esac
-    if rsync -a --remove-source-files --include='*.json' --exclude='*' -e "$SSH" "$LOCAL/$a/inbox/" "$HOST:.agent-mail/$a/inbox/"; then
+    if rsync -rt --remove-source-files --include='*.json' --exclude='*' -e "$SSH" "$LOCAL/$a/inbox/" "$HOST:.agent-mail/$a/inbox/"; then
       log "pushed $n message(s) -> $a@$HOST"
     else
       log "push to $a@$HOST failed (will retry)"
@@ -88,7 +89,7 @@ pass() {
     mkdir -p "$LOCAL/$a/inbox" "$LOCAL/$a/read"
     local before after
     before=$(ls "$LOCAL/$a/inbox"/*.json 2>/dev/null | wc -l | tr -d ' ')
-    if rsync -a --remove-source-files --include='*.json' --exclude='*' -e "$SSH" "$HOST:.agent-mail/$a/inbox/" "$LOCAL/$a/inbox/"; then
+    if rsync -rt --remove-source-files --include='*.json' --exclude='*' -e "$SSH" "$HOST:.agent-mail/$a/inbox/" "$LOCAL/$a/inbox/"; then
       after=$(ls "$LOCAL/$a/inbox"/*.json 2>/dev/null | wc -l | tr -d ' ')
       [ "$after" -gt "$before" ] && log "pulled $((after-before)) message(s) <- $HOST for $a"
     else
