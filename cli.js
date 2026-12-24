@@ -178,6 +178,10 @@ function stableNode() {
   return link && fs.existsSync(link) ? link : process.execPath;
 }
 
+const xml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+// Quotes a word for a systemd unit, where % starts a specifier. ExecStart arguments also need $ doubled.
+const unitQuote = (s) => `"${s.replace(/[\\"]/g, '\\$&').replace(/%/g, '%%')}"`;
+
 // The push daemon has to outlive npx's cache, so it runs from a stable checkout or global install.
 function pushInstall() {
   if (__dirname.includes(`${path.sep}_npx${path.sep}`)) {
@@ -197,12 +201,12 @@ function pushInstall() {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>${PUSH_LABEL}</string>
-  <key>ProgramArguments</key><array><string>${node}</string><string>${script}</string></array>
+  <key>ProgramArguments</key><array><string>${xml(node)}</string><string>${xml(script)}</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>EnvironmentVariables</key><dict>${Object.entries(env).map(([k, v]) => `<key>${k}</key><string>${v}</string>`).join('')}</dict>
-  <key>StandardOutPath</key><string>${log}</string>
-  <key>StandardErrorPath</key><string>${log}</string>
+  <key>EnvironmentVariables</key><dict>${Object.entries(env).map(([k, v]) => `<key>${k}</key><string>${xml(v)}</string>`).join('')}</dict>
+  <key>StandardOutPath</key><string>${xml(log)}</string>
+  <key>StandardErrorPath</key><string>${xml(log)}</string>
 </dict></plist>
 `);
     const uid = process.getuid();
@@ -217,8 +221,8 @@ function pushInstall() {
 Description=agent-intercom push daemon
 
 [Service]
-ExecStart=${node} ${script}
-${Object.entries(env).map(([k, v]) => `Environment=${k}=${v}`).join('\n')}
+ExecStart=${unitQuote(node)} ${unitQuote(script).replace(/\$/g, '$$$$')}
+${Object.entries(env).map(([k, v]) => `Environment=${unitQuote(`${k}=${v}`)}`).join('\n')}
 Restart=always
 
 [Install]

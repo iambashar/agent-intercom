@@ -18,7 +18,7 @@ function pushInstall(t, failOn = 'none', execPath) {
   });
   const unit = path.join(dir, '.config/systemd/user/agent-intercom-pushd.service');
   assert.ok(fs.existsSync(unit), r.stderr);
-  return { out: r.stdout, exec: fs.readFileSync(unit, 'utf8').match(/^ExecStart=(\S+)/m)[1], calls: fs.readFileSync(log, 'utf8').trim().split('\n') };
+  return { out: r.stdout, exec: fs.readFileSync(unit, 'utf8').match(/^ExecStart="([^"]+)"/m)[1], calls: fs.readFileSync(log, 'utf8').trim().split('\n') };
 }
 
 test('push install on Linux restarts a daemon that is already running', (t) => {

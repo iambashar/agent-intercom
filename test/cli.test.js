@@ -28,8 +28,8 @@ function sandbox(t, { platform = 'linux', dir = 'home', without = [] } = {}) {
     tmp, home, config,
     toml: () => fs.readFileSync(config, 'utf8'),
     calls: () => fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean),
-    run(args, { fail = '', env = {} } = {}) {
-      const r = spawnSync(process.execPath, ['-r', preload, CLI, ...args], {
+    run(args, { fail = '', env = {}, cli = CLI } = {}) {
+      const r = spawnSync(process.execPath, ['-r', preload, cli, ...args], {
         encoding: 'utf8', cwd: tmp, timeout: 10000, env: { HOME: home, PATH: bin, FAKE_LOG: log, FAKE_FAIL: fail, ...env },
       });
       return { code: r.status, out: r.stdout, err: r.stderr, all: r.stdout + r.stderr };
@@ -267,4 +267,24 @@ test('the push service gets AGENT_MAIL_DIR and CLAUDE_CONFIG_DIR when they are s
       assert.ok(text.includes(platform === 'linux' ? `Environment=${k}=${v}` : `<key>${k}</key><string>${v}</string>`), text);
     }
   }
+});
+
+test('service files escape special characters in paths', (t) => {
+  const dir = 'a & b <c> 100% $x "q" \\', env = (s) => ({ AGENT_MAIL_DIR: path.join(s.home, 'mail') });
+  let s = sandbox(t, { dir, platform: 'darwin' });
+  assert.strictEqual(s.run(['push', 'install'], { env: env(s) }).code, 0);
+  const xml = `${s.tmp}/a &amp; b &lt;c&gt; 100% $x "q" \\`, text = fs.readFileSync(plist(s), 'utf8');
+  assert.ok(text.includes(`<key>AGENT_MAIL_DIR</key><string>${xml}/mail</string>`), text);
+  assert.ok(text.includes(`  <key>StandardOutPath</key><string>${xml}/Library/Logs/agent-intercom-pushd.log</string>\n`), text);
+  if (fs.existsSync('/usr/bin/plutil')) assert.strictEqual(spawnSync('/usr/bin/plutil', ['-lint', plist(s)]).status, 0);
+
+  s = sandbox(t, { dir });
+  assert.strictEqual(s.run(['push', 'install'], { env: env(s) }).code, 0);
+  assert.ok(fs.readFileSync(unit(s), 'utf8').includes(`\nEnvironment="AGENT_MAIL_DIR=${s.tmp}/a & b <c> 100%% $x \\"q\\" \\\\/mail"\n`));
+
+  // The same through the script path: run a copy of cli.js from a folder with such a name.
+  const copy = path.join(s.home, 'cli.js');
+  fs.copyFileSync(CLI, copy);
+  assert.strictEqual(s.run(['push', 'install'], { cli: copy }).code, 0);
+  assert.ok(fs.readFileSync(unit(s), 'utf8').includes(`" "${s.tmp}/a & b <c> 100%% $$x \\"q\\" \\\\/pushd.js"\n`));
 });
