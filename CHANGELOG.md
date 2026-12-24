@@ -4,6 +4,8 @@ All notable changes to this project. Versions follow [semver](https://semver.org
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-24
+
 ### Fixed
 - On Linux, `install --push` and `push install` restart a push daemon that is already running. Before, it kept running the old code after an update.
 - The push daemon survives a Homebrew upgrade of Node. The service pointed to a versioned path such as `Cellar/node/25.6.1`, which Homebrew deletes, so the daemon could no longer start. It now uses Homebrew's `opt` link. Run `agent-intercom push install` once to update an existing service.
@@ -83,7 +85,8 @@ First public release, published as `agent-intercom` on npm.
 - Recipient names such as `..` could write outside the mailbox.
 - `agy-register.sh` needed zsh; it is POSIX `sh` now, with quoted paths.
 
-[Unreleased]: https://github.com/iambashar/agent-intercom/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/iambashar/agent-intercom/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/iambashar/agent-intercom/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/iambashar/agent-intercom/compare/v0.2.6...v0.3.0
 [0.2.6]: https://github.com/iambashar/agent-intercom/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/iambashar/agent-intercom/compare/v0.2.4...v0.2.5
