@@ -66,7 +66,11 @@ const fail = (msg) => { console.log(msg); process.exitCode = 1; };
 
 const why = (r) => r.error?.message || r.stderr;
 
-const has = (bin) => spawnSync('which', [bin]).status === 0;
+// Not every Linux image has `which`.
+const has = (bin) => (process.env.PATH || '').split(path.delimiter).some((dir) => {
+  const p = path.join(dir, bin);
+  try { fs.accessSync(p, fs.constants.X_OK); return fs.statSync(p).isFile(); } catch { return false; }
+});
 
 function installClaude(name) {
   if (!has('claude')) return console.log('claude: CLI not found, skipped');

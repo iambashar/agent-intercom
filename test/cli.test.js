@@ -21,11 +21,10 @@ function sandbox(t, { platform = 'linux', dir = 'home', without = [] } = {}) {
   for (const n of ['claude', 'codex', 'agy', 'launchctl', 'systemctl'].filter((x) => !without.includes(x))) {
     fs.writeFileSync(path.join(bin, n), `#!/bin/sh\necho "${n} $*" >> "$FAKE_LOG"\ncase "${n} $*" in $FAKE_FAIL) echo boom >&2; exit 1 ;; esac\n`, { mode: 0o755 });
   }
-  fs.writeFileSync(path.join(bin, 'which'), '#!/bin/sh\n[ -x "${0%/*}/$1" ]\n', { mode: 0o755 });
   fs.writeFileSync(preload, `Object.defineProperty(process, 'platform', { value: '${platform}' });`);
   const config = path.join(home, '.codex', 'config.toml');
   return {
-    tmp, home, config,
+    tmp, home, bin, config,
     toml: () => fs.readFileSync(config, 'utf8'),
     calls: () => fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean),
     run(args, { fail = '', env = {}, cli = CLI } = {}) {
@@ -287,4 +286,17 @@ test('service files escape special characters in paths', (t) => {
   fs.copyFileSync(CLI, copy);
   assert.strictEqual(s.run(['push', 'install'], { cli: copy }).code, 0);
   assert.ok(fs.readFileSync(unit(s), 'utf8').includes(`" "${s.tmp}/a & b <c> 100%% $$x \\"q\\" \\\\/pushd.js"\n`));
+});
+
+test('CLIs are found without the which program, and only executable files count', (t) => {
+  const s = sandbox(t, { without: ['agy'] });
+  assert.match(s.run(['install']).out, /claude: registered[^]*agy .*not found, skipped/);
+  fs.mkdirSync(path.join(s.bin, 'agy'));
+  assert.match(s.run(['install']).out, /agy .*not found, skipped/);
+  fs.rmdirSync(path.join(s.bin, 'agy'));
+  fs.writeFileSync(path.join(s.bin, 'agy'), '', { mode: 0o644 });
+  assert.match(s.run(['install']).out, /agy .*not found, skipped/);
+  fs.rmSync(path.join(s.bin, 'agy'));
+  fs.symlinkSync('claude', path.join(s.bin, 'agy'));
+  assert.match(s.run(['install']).out, /gemini: registered/);
 });
