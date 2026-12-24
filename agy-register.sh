@@ -43,9 +43,15 @@ if [ -z "$agy_pid" ]; then
 fi
 
 # From run_command the token is set: never fall through to hook mode, which reads stdin and would hang.
-if [ -n "$ANTIGRAVITY_CSRF_TOKEN" ] && [ -z "$agy_pid" ]; then
-  echo "agy-register: could not find the agy process above pid $$" >&2
-  exit 1
+if [ -n "$ANTIGRAVITY_CSRF_TOKEN" ]; then
+  if [ -z "$agy_pid" ]; then
+    echo "agy-register: could not find the agy process above pid $$" >&2
+    exit 1
+  fi
+  if [ -z "$ANTIGRAVITY_CONVERSATION_ID" ] || [ -z "$ANTIGRAVITY_LS_ADDRESS" ]; then
+    echo "agy-register: ANTIGRAVITY_CONVERSATION_ID or ANTIGRAVITY_LS_ADDRESS is not set" >&2
+    exit 1
+  fi
 fi
 
 if [ -n "$ANTIGRAVITY_CSRF_TOKEN" ] && [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && [ -n "$agy_pid" ]; then
