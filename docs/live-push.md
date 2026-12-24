@@ -13,9 +13,11 @@ and hands it to the recipient's open session.
 
 Before pushing, the daemon claims the file by renaming it to `<id>.json.pushing`, which `mail_check` ignores. Each message is then delivered exactly once: by the push, or by `mail_check` if the agent got there first. On success the claimed file moves to `read/`. On failure it goes back to `inbox/` and is retried after 30 seconds. If the daemon crashes mid-push, it puts leftover claims back in the inbox on its next start.
 
-None of these interfaces are documented or promised by their vendors. They were worked out from each CLI's on-disk state and behavior, and they can change with any release.
+Most of these interfaces aren't documented or promised by their vendors. They were worked out from each CLI's on-disk state and behavior, and they can change with any release. The exception is Claude Code's [inbox socket](https://code.claude.com/docs/en/cross-session-messaging#the-sessions-inbox-socket), described below.
 
 ## Claude Code
+
+Claude Code documents the inbox socket, the optional auth line on macOS and Linux, and the inbound controls. It doesn't document the session registry, the key file or the `user` message format below.
 
 Every interactive Claude Code session registers itself in `~/.claude/sessions/<pid>.json` (or `$CLAUDE_CONFIG_DIR/sessions`):
 
@@ -31,17 +33,21 @@ Beside it, `<pid>.<sha256 of the socket path>.key` (mode 0600) holds `{"peerToke
 {"type":"user","message":{"role":"user","content":"<text>"},"from":"agent-intercom:<sender>"}
 ```
 
-On macOS the session also checks who is connecting, by process and user ID, and accepts a message from your own user even with a wrong token. It never replies on the socket. A connection that closes before the daemon finishes writing counts as a failed push.
+The session never replies on the socket. A connection that closes before the daemon finishes writing counts as a failed push.
 
 The session queues this like a message from another session. It starts a turn if the session is idle, or shows up mid-turn if it's busy. Claude Code labels it as coming from another session, so the model applies its usual peer-message caution.
+
+Pushes go through the session's [inbound controls](https://code.claude.com/docs/en/cross-session-messaging#control-inbound-messages). By default, a session that bypasses permission prompts holds each message for your approval, and an unanswered approval eventually drops it. Set `crossSessionInbound` to `accept` to deliver without asking.
 
 ## Codex CLI
 
 By default, the Codex TUI runs on a shared local app-server daemon. `codex --no-daemon` opts out, and those sessions can't be reached. The daemon listens on `/tmp/codex-daemon-<uid>/<hash>` and speaks JSON-RPC over a WebSocket on that Unix socket. `codex-ws.js` is a dependency-free client for it. The daemon:
 
-1. calls `initialize`, then sends `initialized`;
-2. calls `thread/loaded/list` and reads each thread with `thread/read` to find the target and any turn in progress;
-3. calls `turn/start {threadId, input:[{type:"text", text}]}`, or `turn/steer {threadId, expectedTurnId, input}` when a turn is already running.
+1. connects to the socket that has a `<hash>.lock` file next to it, and tries the others if that fails (helper processes can leave sockets there that close every connection);
+2. calls `initialize`, then sends `initialized`;
+3. calls `thread/loaded/list` and reads each thread's metadata with `thread/read {threadId}` to find the target. `thread.status` says whether a turn is running;
+4. for a busy thread, looks up the running turn with `thread/turns/list`, or with `thread/read {includeTurns: true}` on older daemons, and calls `turn/steer {threadId, expectedTurnId, input}`;
+5. otherwise calls `turn/start {threadId, input:[{type:"text", text}]}`. This is also the fallback when the running turn can't be found: some threads reject turn listing with `list_turns is not supported yet`, and Codex 0.171 treats `turn/start` on a busy thread as steering.
 
 The new turn shows up live in the open TUI.
 
@@ -49,7 +55,7 @@ The new turn shows up live in the open TUI.
 
 `agy agentapi send-message <conversationId> <text>` delivers a message into a conversation. It needs the session's language-server address and CSRF token in `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN`. agy exports both only into commands its agent runs (`run_command`), not into hooks or MCP servers.
 
-So `agy-register.sh` is installed as a `SessionStart` + `PreInvocation` hook. When the current conversation isn't registered yet, the hook injects a step asking the agent to run the script once from its shell. Run that way, the script can see the token and writes `~/.agent-mail/gemini/sessions/<agy pid>.json`. The daemon deletes entries whose process has exited.
+So `agy-register.sh` is installed as a `SessionStart` + `PreInvocation` hook. When the current conversation isn't registered yet, the hook injects a step asking the agent to run the script once from its shell. Run that way, the script can see the token and writes `~/.agent-mail/gemini/sessions/<agy pid>.json`, including a session `name` (passed as the first argument or `AGENT_MAIL_SESSION_NAME`, or derived from the current git repository or directory name, skipping `/` and `~`). The daemon deletes entries whose process has exited.
 
 agy reads hooks at startup, so sessions that were already open when you installed register only after a restart, or if you ask them to run the script.
 
@@ -57,9 +63,11 @@ agy reads hooks at startup, so sessions that were already open when you installe
 
 | Address | Picks |
 | --- | --- |
-| `claude` | `routes.json["claude"]` if set, else the most recently active session |
+| `claude` | `routes.json["claude"]` if set, else the most recently active session in the sender's project, else the most recently active session |
 | `claude.<name>` | the session with that name (or session id prefix) |
-| `codex` / `codex.<prefix>` | loaded thread with that id prefix, else the most recently updated |
-| `gemini` / `gemini.<prefix>` | registered conversation with that id prefix, else the most recent |
+| `codex` / `codex.<prefix>` | loaded thread with that id prefix, else the most recently updated in the sender's project, else the most recently updated |
+| `gemini` / `gemini.<name>` | registered conversation with that name (or conversation id prefix), else the most recent in the sender's project, else the most recent |
 
 `routes.json` lives in the mailbox root, for example `~/.agent-mail/routes.json`.
+
+The sender's project is the working directory its MCP server runs in, which `mail_send` stores as `cwd` in each message. A session belongs to it when its working directory (`cwd` in Claude Code's session registry, the registered `cwd` for agy, the thread's `cwd` for Codex) is the same directory, or one is inside the other. `/` and the home directory contain every project, so neither counts as one, whether the sender or the session runs there. The closest session wins (the same directory first, then the fewest levels apart), and the most recently active one breaks a tie.

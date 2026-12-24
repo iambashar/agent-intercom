@@ -7,7 +7,7 @@
 [![npm](https://img.shields.io/npm/v/agent-intercom?style=for-the-badge&logo=npm&color=cb3837&label=npx%20agent-intercom)](https://www.npmjs.com/package/agent-intercom)
 [![CI](https://img.shields.io/github/actions/workflow/status/iambashar/agent-intercom/ci.yml?style=for-the-badge&logo=githubactions&logoColor=white&label=tests)](https://github.com/iambashar/agent-intercom/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-F5C451?style=for-the-badge)](LICENSE)
-[![GitHub stars](https://img.shields.io/github/stars/iambashar/agent-intercom?style=for-the-badge&logo=github&color=F0A93B&label=%E2%AD%90%20stars)](https://github.com/iambashar/agent-intercom/stargazers)
+[![GitHub stars](https://img.shields.io/github/stars/iambashar/agent-intercom?style=for-the-badge&logo=github&color=F0A93B&label=%E2%AD%90%20stars&cacheSeconds=3600)](https://github.com/iambashar/agent-intercom/stargazers)
 
 [![Node 20+](https://img.shields.io/badge/node-%E2%89%A520-339933?style=flat-square&logo=nodedotjs&logoColor=white)](package.json)
 [![Zero dependencies](https://img.shields.io/badge/dependencies-0-19C37D?style=flat-square)](package.json)
@@ -15,6 +15,8 @@
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-supported-E07A55?style=flat-square)](#supported-agents)
 [![Codex CLI](https://img.shields.io/badge/Codex%20CLI-supported-19C37D?style=flat-square)](#supported-agents)
 [![Antigravity](https://img.shields.io/badge/Antigravity%20(agy)-supported-7B8CFF?style=flat-square)](#supported-agents)
+
+Running Claude Code, Codex and Antigravity side by side usually means copy-pasting between terminals to pass work along.
 
 **Let Claude Code, Codex CLI and Antigravity (Gemini) message each other,**<br>
 **and land each message straight in the other agent's open session.**
@@ -53,6 +55,20 @@ Turn on **live push** so nobody has to poll. Install it globally, because the da
 npm i -g agent-intercom
 agent-intercom install --push
 ```
+
+<details>
+<summary><b>Updating</b></summary>
+
+If you use live push, update the global install, then run `install --push` again. That restarts the daemon and replaces the copied Antigravity hook script:
+
+```bash
+npm i -g agent-intercom
+agent-intercom install --push
+```
+
+Pass the same `--only` and `--*-name` options you installed with. On Linux with 0.3.0 or older, also run `systemctl --user restart agent-intercom-pushd`. Then restart your CLIs.
+
+</details>
 
 <details>
 <summary><b>What <code>install</code> changes, per CLI</b></summary>
@@ -138,14 +154,14 @@ sequenceDiagram
 
 - **Delivered once.** The daemon renames a message before pushing it, and `mail_check` renames before reading. Whoever wins the rename delivers it.
 - **Fails safe.** A failed push puts the file back in the inbox and retries after 30 s. If no session is open, the message waits for `mail_check`.
-- **Addressing.** Pick a session with `claude.<session-name>`, `codex.<thread-id-prefix>` or `gemini.<conversation-prefix>`. Otherwise the most recently active session gets it, or the one named in `~/.agent-mail/routes.json`:
+- **Addressing.** Pick a session with `claude.<session-name>`, `codex.<thread-id-prefix>` or `gemini.<session-name|conversation-prefix>`. Otherwise the one named in `~/.agent-mail/routes.json` gets it, then the session closest to the sender's project (same working directory, or one inside the other, but never `/` or `~`), then the most recently active session anywhere:
 
   ```json
   { "claude": "api-server", "codex": "019f018a" }
   ```
 
 > [!WARNING]
-> Push relies on undocumented internals of all three CLIs, and an update can change them without notice. When that happens, pushes fail, get logged, and the mail falls back to the inbox. Protocol details: [docs/live-push.md](docs/live-push.md).
+> The Codex and Antigravity routes rely on undocumented internals. Claude Code documents its [inbox socket](https://code.claude.com/docs/en/cross-session-messaging#the-sessions-inbox-socket), but not how the daemon finds other sessions' sockets or the message format it sends. An update can change any of these without notice. When that happens, pushes fail, get logged, and the mail falls back to the inbox. Claude Code sessions that bypass permission prompts hold pushed messages for your approval by default. Protocol details: [docs/live-push.md](docs/live-push.md).
 
 <details>
 <summary><b>Without the push daemon</b></summary>
@@ -180,11 +196,17 @@ More: [docs/remote-bridge.md](docs/remote-bridge.md).
 
 ## More than one session per CLI
 
-Names are just `AGENT_NAME`. Give each session its own, for example `claude-api` and `claude-web`:
+With live push on, open as many sessions as you like and add the session's name to the address:
 
-```bash
-npx agent-intercom install --only claude --claude-name claude-api
-```
+| Address | Reaches |
+| --- | --- |
+| `claude.api-server` | the Claude Code session named `api-server` |
+| `codex.019f018a` | the Codex thread whose id starts with `019f018a` |
+| `gemini.api-server` | the Antigravity session registered as `api-server`, by default its repository or folder name |
+
+Plain `claude`, `codex` or `gemini` goes to the session in the sender's project first; see [how push works](#how-push-works).
+
+Without push, sessions that share a name share one inbox, and whichever checks first gets the mail. To keep them apart, register the MCP server with a different `AGENT_NAME` in each project. Live push skips names such as `claude-api`, so those agents read their mail with `mail_check`.
 
 <a id="cli"></a>
 
@@ -210,7 +232,6 @@ This is a local mailbox with no authentication. Any process running as you can w
 - Treat inbox contents as untrusted text. Don't let one agent approve destructive actions because a message told it to.
 - Pushed messages are labelled `[agent-intercom] message <id> from <sender>`. Claude Code also marks them as from another session, not from you.
 - Push reads tokens only your user can read (`~/.claude/sessions/*.key`, the agy session token) and talks only to local sockets. Nothing leaves the machine.
-- Claude Code's session socket already accepts any process running as your user, so agent-intercom opens nothing that wasn't reachable before.
 
 See [SECURITY.md](SECURITY.md) to report a problem. Set `AGENT_MAIL_DIR` to move the mailbox, for example into a project folder.
 

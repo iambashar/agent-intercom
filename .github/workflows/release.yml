@@ -18,7 +18,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -30,7 +30,7 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -46,7 +46,7 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       # No registry-url here: setup-node would write a token line into .npmrc, and trusted publishing
       # must authenticate with the workflow's OIDC identity instead.
       - uses: actions/setup-node@v7
@@ -62,5 +62,9 @@ jobs:
           npm stage publish . --provenance --access public
           {
             echo "### agent-intercom@$v staged on npm"
-            echo "Approve it with 2FA to make it live: \`npm stage list agent-intercom\`, then \`npm stage approve <id>\` (or on npmjs.com)."
+            echo "Approve it with 2FA to make it live (npm 12+, or on npmjs.com):"
+            echo '```'
+            echo 'npx -y npm@latest stage list agent-intercom      # copy the id'
+            echo 'npx -y npm@latest stage approve <id>'
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

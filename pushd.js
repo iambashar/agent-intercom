@@ -3,12 +3,14 @@
 // recipient's live session instead of waiting for it to poll mail_check.
 //   claude[.<session-name>]  -> Claude Code peer socket (/tmp/cc-socks/<pid>.sock, same path SendMessage uses)
 //   codex[.<thread-id-prefix>] -> codex app-server daemon, turn/start (or turn/steer if a turn is running)
-//   gemini[.<conversation-prefix>] -> agy `agentapi send-message` (sessions self-register via agy-register.sh)
+//   gemini[.<session-name|conversation-prefix>] -> agy `agentapi send-message` (sessions self-register via agy-register.sh)
 // No live session -> the file stays in the inbox and the agent reads it with mail_check as before.
 // A message is claimed (renamed to <id>.json.pushing, which mail_check ignores) before it is pushed, so it is
 // delivered once: either by the push or by mail_check, never both.
-// Default session per agent: <mailbox>/routes.json, e.g. {"claude": "my-session"}; else most recently active.
-// These are undocumented internals of each CLI, so a CLI update can break a route; failures fall back to the inbox.
+// Default session per agent: <mailbox>/routes.json, e.g. {"claude": "my-session"}; else the most recently active
+// session in the sender's project (same working directory, or one inside the other, never / or ~); else the most
+// recently active.
+// Apart from Claude Code's inbox socket, these are undocumented CLI internals, so an update can break a route; failures fall back to the inbox.
 const fs = require('fs');
 const os = require('os');
 const net = require('net');
@@ -24,9 +26,31 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { retu
 const routes = () => { try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'routes.json'), 'utf8')); } catch { return {}; } };
 const readJson = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
 
-function pick(list, want, match) {
-  if (want) return list.find((s) => match(s, want));
-  return list.sort((a, b) => b.t - a.t)[0];
+// / and the home directory contain every project, so neither counts as one, for the sender or a session.
+const broad = (p) => p === path.parse(p).root || p === path.resolve(os.homedir());
+
+// How many directory levels apart two working directories are when one is the other or inside it, else
+// Infinity. 0 is the same directory. A session in a parent such as ~/work is a match too, but a weaker one.
+function projectDistance(a, b) {
+  if (!a || !b) return Infinity;
+  const x = path.resolve(a), y = path.resolve(b);
+  if (broad(x) || broad(y)) return Infinity;
+  const [outer, inner] = x.length <= y.length ? [x, y] : [y, x];
+  if (inner !== outer && !inner.startsWith(outer.endsWith(path.sep) ? outer : outer + path.sep)) return Infinity;
+  return inner.split(path.sep).length - outer.split(path.sep).length;
+}
+
+// The addressed session; else the closest one to the sender's project (most recent on a tie); else the most
+// recently active one.
+function pick(list, want, match, cwd) {
+  const recent = list.sort((a, b) => b.t - a.t);
+  if (want) return recent.find((s) => match(s, want));
+  let best = null, bestDistance = Infinity;
+  for (const s of recent) {
+    const d = projectDistance(s.cwd, cwd);
+    if (d < bestDistance) { best = s; bestDistance = d; }
+  }
+  return best || recent[0];
 }
 
 function render(m) {
@@ -70,8 +94,16 @@ function claudePush(sess, m) {
 }
 
 // ---- Codex: app-server daemon ----
+// Id of the thread's running turn, or null. Newer daemons page turns with thread/turns/list, older ones return
+// them from thread/read includeTurns, and both fail with "list_turns is not supported yet" for some threads.
+async function codexActiveTurn(s, threadId) {
+  const r = await s.call('thread/turns/list', { threadId, limit: 1 }); // newest first
+  const turns = r.result?.data || (await s.call('thread/read', { threadId, includeTurns: true })).result?.thread?.turns;
+  return (turns || []).find((x) => x.status === 'inProgress')?.id || null;
+}
+
 // Returns a target with push()/close(), or null when no loaded thread matches.
-async function codexTarget(want) {
+async function codexTarget(want, cwd) {
   const { session } = require('./codex-ws.js');
   let s;
   try { s = await session(); } catch { return null; } // no codex daemon running: nobody to push to
@@ -79,21 +111,30 @@ async function codexTarget(want) {
     const loaded = (await s.call('thread/loaded/list', {})).result?.data || [];
     const threads = [];
     for (const id of loaded) {
-      const t = (await s.call('thread/read', { threadId: id, includeTurns: true })).result?.thread;
+      // Metadata only: includeTurns fails on some threads and hydrates the whole history on the rest.
+      const r = await s.call('thread/read', { threadId: id });
+      if (r.error) { log(`codex thread/read ${id} failed: ${r.error.message}`); continue; }
+      const t = r.result?.thread;
       if (t && !t.ephemeral) threads.push({ ...t, t: t.updatedAt || 0 });
     }
-    const th = pick(threads, want, (t, w) => t.id.startsWith(w));
+    const th = pick(threads, want, (t, w) => t.id.startsWith(w), cwd);
     if (!th) { s.close(); return null; }
     return {
       close: s.close,
       async push(m) {
         const input = [{ type: 'text', text: render(m) }];
-        const active = (th.turns || []).find((x) => x.status === 'inProgress');
-        const r = active
-          ? await s.call('turn/steer', { threadId: th.id, expectedTurnId: active.id, input })
-          : await s.call('turn/start', { threadId: th.id, input });
-        if (r.error) throw new Error(`codex ${active ? 'turn/steer' : 'turn/start'}: ${r.error.message}`);
-        return `codex thread ${th.id} (${active ? 'steered running turn' : 'new turn'})`;
+        // Old daemons have no thread.status, so look for a running turn unless the thread is known to be idle.
+        const turnId = th.status?.type === 'idle' ? null : await codexActiveTurn(s, th.id);
+        if (turnId) {
+          const r = await s.call('turn/steer', { threadId: th.id, expectedTurnId: turnId, input });
+          if (!r.error) return `codex thread ${th.id} (steered running turn)`;
+          log(`codex turn/steer ${th.id} failed, trying turn/start: ${r.error.message}`); // e.g. the turn just ended
+        }
+        // Codex 0.171 also steers through turn/start when a turn is running, which covers threads whose turns
+        // can't be listed.
+        const r = await s.call('turn/start', { threadId: th.id, input });
+        if (r.error) throw new Error(`codex turn/start: ${r.error.message}`);
+        return `codex thread ${th.id} (${th.status?.type === 'active' ? 'turn/start on a busy thread' : 'new turn'})`;
       },
     };
   } catch (e) { s.close(); throw e; }
@@ -126,14 +167,14 @@ function agyPush(sess, m) {
   });
 }
 
-async function target(kind, want) {
+async function target(kind, want, cwd) {
   if (kind === 'claude') {
-    const s = pick(claudeSessions(), want, (x, w) => x.name === w || x.sessionId?.startsWith(w));
+    const s = pick(claudeSessions(), want, (x, w) => x.name === w || x.sessionId?.startsWith(w), cwd);
     return s && { push: (m) => claudePush(s, m) };
   }
-  if (kind === 'codex') return codexTarget(want);
+  if (kind === 'codex') return codexTarget(want, cwd);
   if (kind === 'gemini') {
-    const s = pick(agySessions(), want, (x, w) => x.conversationId.startsWith(w));
+    const s = pick(agySessions(), want, (x, w) => x.name === w || x.conversationId.startsWith(w), cwd);
     return s && { push: (m) => agyPush(s, m) };
   }
   return null;
@@ -145,7 +186,7 @@ async function deliver(name, file) {
   const want = rest.join('.') || routes()[name] || routes()[kind];
   const m = readJson(file);
   if (!m) return;
-  const t = await target(kind, want);
+  const t = await target(kind, want, m.cwd);
   if (!t) return log(`${m.id} -> ${name}: no live session, left in inbox`);
   const claimed = `${file}.pushing`;
   try {
@@ -206,8 +247,12 @@ function main() {
       if (!rel) return;
       const parts = rel.split(path.sep);
       if (parts[1] === 'inbox' && rel.endsWith('.json') && local(parts[0])) setTimeout(() => scan(parts[0]), 150);
-      // An agy session just registered: flush gemini mail that was waiting for one.
-      if (parts[0] === 'gemini' && parts[1] === 'sessions' && rel.endsWith('.json')) setTimeout(() => scan('gemini'), 150);
+      // An agy session just registered: flush gemini (and gemini.*) mail that was waiting for one.
+      if (parts[0] === 'gemini' && parts[1] === 'sessions' && rel.endsWith('.json')) {
+        setTimeout(() => {
+          for (const n of fs.readdirSync(ROOT)) if (/^gemini(\.|$)/.test(n)) scan(n);
+        }, 150);
+      }
     });
   } catch (e) {
     // Recursive fs.watch needs Node 20+ on Linux.

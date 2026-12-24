@@ -4,6 +4,37 @@ All notable changes to this project. Versions follow [semver](https://semver.org
 
 ## [Unreleased]
 
+### Fixed
+- On Linux, `install --push` and `push install` restart a push daemon that is already running. Before, it kept running the old code after an update.
+
+## [0.3.0] - 2026-12-24
+
+### Added
+- `gemini.<name>` reaches an Antigravity session by name, like `claude.<name>`. `agy-register.sh` takes the name from its first argument or `AGENT_MAIL_SESSION_NAME`, else from the git repository or directory, as a lowercase slug such as `api-server`. A newly registered session also gets the mail waiting for its name.
+
+### Fixed
+- `agy-register.sh` works inside agy's sandbox. macOS installs `/bin/ps` setuid root, which the sandbox refuses to run, so the script found no agy pid, fell into hook mode and hung waiting on stdin. It now walks the process tree with libproc (`proc_pidinfo`) through `python3`, falls back to `ps` where libproc is missing, and exits with an error instead of hanging if it still finds no agy pid while `ANTIGRAVITY_CSRF_TOKEN` is set.
+- `agy-register.sh` also exits with an error when the token is set but the conversation id or language-server address is missing. Before, it hung on stdin or reported a registration it hadn't written.
+
+### Changed
+- An address without a session (`claude`, `codex`, `gemini`) now prefers a session in the sender's project: one whose working directory is the sender's, or contains it, or lies inside it. The closest one wins, so a session started in a parent directory doesn't take mail meant for a session in the project itself. `/` and the home directory never count as a project, for the sender or a session. With several projects open, a reply no longer lands in whichever session of another project was active last. `mail_send` records the sender's working directory as `cwd` in each message. Without a session in the sender's project, or for mail from an older sender without `cwd`, the most recently active session gets it as before. `routes.json` and explicit `<name>.<session>` addresses still take precedence.
+
+## [0.2.6] - 2026-11-23
+
+### Fixed
+- Codex push works again on Codex CLI 0.163 and newer ([#12](https://github.com/iambashar/agent-intercom/issues/12), reported by christineecker). The daemon read threads with `thread/read {includeTurns: true}`, which now fails on some threads with `list_turns is not supported yet`, so every push ended in "no live session". It now reads metadata only, uses `thread.status` to tell idle from busy, and finds the running turn through `thread/turns/list` (or `includeTurns` on older daemons) only when it needs to steer. Failed `thread/read` calls are logged.
+- Codex push no longer gives up when the daemon directory holds a stale socket. It tries the socket with the `.lock` file first, then the others.
+
+### Changed
+- The docs say which push routes are documented: Claude Code documents its inbox socket, while the Codex and Antigravity routes rely on undocumented internals. They also note that a Claude Code session that bypasses permission prompts holds pushed messages for your approval by default.
+
+## [0.2.5] - 2026-10-18
+
+### Changed
+- Clearer tool definitions: each tool now says when to use it, what it changes and what it returns. `mail_check` now states that reading consumes messages.
+- Tools carry MCP titles and annotations (`readOnlyHint`, `idempotentHint`, ...), and their input schemas have parameter descriptions, bounds and `additionalProperties: false`.
+- The server's `instructions` mention all three tools.
+
 ## [0.2.4] - 2026-10-18
 
 No changes to the package itself.
@@ -51,7 +82,10 @@ First public release, published as `agent-intercom` on npm.
 - Recipient names such as `..` could write outside the mailbox.
 - `agy-register.sh` needed zsh; it is POSIX `sh` now, with quoted paths.
 
-[Unreleased]: https://github.com/iambashar/agent-intercom/compare/v0.2.4...HEAD
+[Unreleased]: https://github.com/iambashar/agent-intercom/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/iambashar/agent-intercom/compare/v0.2.6...v0.3.0
+[0.2.6]: https://github.com/iambashar/agent-intercom/compare/v0.2.5...v0.2.6
+[0.2.5]: https://github.com/iambashar/agent-intercom/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/iambashar/agent-intercom/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/iambashar/agent-intercom/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/iambashar/agent-intercom/compare/v0.2.1...v0.2.2
