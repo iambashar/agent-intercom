@@ -3,13 +3,15 @@
 #   here -> remote : messages addressed to REMOTE_AGENTS are moved to the remote mailbox.
 #   remote -> here : messages addressed to LOCAL_AGENTS are moved to this mailbox.
 # rsync writes a temp file and renames, so a reader never sees a half-written message.
-# -rt, not -a: symlinks, FIFOs and folder modes stay on the side they are on.
+# -rt, not -a: symlinks, FIFOs and folder modes are not copied to the other side.
 # Usage: BRIDGE_HOST=myserver REMOTE_AGENTS="claude-gpu" bridge.sh        loop forever (launchd/systemd)
 #        ... bridge.sh once                                               one pass, then exit (testing)
 # The remote mailbox is ~/.agent-mail on BRIDGE_HOST; any ssh config alias or ProxyJump works.
 set -u
 HOST=${BRIDGE_HOST:?set BRIDGE_HOST to the ssh host of the other machine}
 REMOTE_AGENTS=${REMOTE_AGENTS:?set REMOTE_AGENTS to the agent names that live on BRIDGE_HOST}
+# One space between names, whatever separated them: the checks below match " name ".
+REMOTE_AGENTS=$(printf '%s ' $REMOTE_AGENTS); REMOTE_AGENTS=${REMOTE_AGENTS% }
 if [ -z "${LOCAL_AGENTS:-}" ]; then
   LOCAL_AGENTS=""
   for a in claude codex gemini; do
@@ -17,6 +19,7 @@ if [ -z "${LOCAL_AGENTS:-}" ]; then
   done
   LOCAL_AGENTS=${LOCAL_AGENTS# }
 fi
+LOCAL_AGENTS=$(printf '%s ' $LOCAL_AGENTS); LOCAL_AGENTS=${LOCAL_AGENTS% }
 INTERVAL=${BRIDGE_INTERVAL:-3}
 LOCAL=${AGENT_MAIL_DIR:-$HOME/.agent-mail}
 # Agent names end up in remote shell commands and paths, so only allow plain names.
@@ -40,7 +43,7 @@ log() { printf '%s %s\n' "$(date '+%F %T')" "$*"; }
 ensure_remote() {
   local dirs=""
   for a in $REMOTE_AGENTS $LOCAL_AGENTS; do dirs="$dirs .agent-mail/$a/inbox .agent-mail/$a/read"; done
-  $SSH "$HOST" "mkdir -p $dirs" 2>/dev/null
+  $SSH "$HOST" "umask 077; mkdir -p $dirs" 2>/dev/null # a mailbox made here is private, like a local one
 }
 
 # Length of the longest name in list $2 that is $1 or that $1 is a session of (claude.api belongs to claude).
@@ -90,7 +93,12 @@ EOF
 pass() {
   local a n names
   if [ -z "$remote_ready" ]; then
-    ensure_remote || { log "warning: could not reach $HOST yet"; failed=1; return; }
+    ensure_remote
+    case $? in
+      0) ;;
+      255) log "warning: could not reach $HOST yet"; failed=1; return ;;
+      *) log "warning: could not create the mailbox folders on $HOST" ;; # e.g. a key that may only run rsync
+    esac
     remote_ready=1
   fi
   for a in $(push_names); do
@@ -98,7 +106,7 @@ pass() {
     [ -z "$(ls "$LOCAL/$a/inbox"/*.json 2>/dev/null)" ] && continue
     n=$(ls "$LOCAL/$a/inbox"/*.json | wc -l | tr -d ' ')
     # rsync 3 creates only the last folder of a path.
-    case " $REMOTE_AGENTS " in *" $a "*) ;; *) $SSH "$HOST" "mkdir -p .agent-mail/$a/inbox .agent-mail/$a/read" 2>/dev/null ;; esac
+    case " $REMOTE_AGENTS " in *" $a "*) ;; *) $SSH "$HOST" "umask 077; mkdir -p .agent-mail/$a/inbox .agent-mail/$a/read" 2>/dev/null ;; esac
     if rsync -rt --remove-source-files --include='*.json' --exclude='*' -e "$SSH" "$LOCAL/$a/inbox/" "$HOST:.agent-mail/$a/inbox/"; then
       log "pushed $n message(s) -> $a@$HOST"
     else

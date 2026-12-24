@@ -9,7 +9,8 @@ const BRIDGE = path.join(__dirname, '..', 'bridge.sh');
 const skip = spawnSync('rsync', ['--version']).error ? 'rsync is not installed' : false;
 
 // A "local" and a "remote" home, and a fake ssh that runs the remote command in the remote home.
-// While the file `down` exists it fails like an unreachable host.
+// While the file `down` exists it fails like an unreachable host; while `nomkdir` exists it refuses mkdir, like a
+// key that is only allowed to run rsync.
 function setup(t) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'am-bridge-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }));
@@ -18,6 +19,7 @@ function setup(t) {
   fs.writeFileSync(p('bin', 'ssh'), `#!/bin/sh
 echo "$*" >> "$FAKE_SSH_DIR/ssh.log"
 [ -e "$FAKE_SSH_DIR/down" ] && exit 255
+case "$*" in *mkdir*) [ -e "$FAKE_SSH_DIR/nomkdir" ] && exit 1 ;; esac
 while [ $# -gt 0 ]; do
   case "$1" in
     -o|-l|-p) shift 2 ;;
@@ -139,6 +141,27 @@ test('once exits 1 when the host is unreachable or a transfer fails', { skip }, 
   assert.ok(b.has('remote', 'claude-gpu', '1'));
 });
 
+test('mail still moves when the remote folders cannot be created', { skip }, (t) => {
+  const b = setup(t);
+  b.drop('local', 'claude-gpu', '1');
+  b.drop('remote', 'claude', '2');
+  // With such a key the folders must already be there, as they are once every agent has started.
+  for (const a of ['claude-gpu', 'codex', 'gemini']) fs.mkdirSync(path.join(b.box('remote'), a, 'inbox'), { recursive: true });
+  fs.writeFileSync(b.p('nomkdir'), '');
+  const r = b.once();
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /could not create the mailbox folders on fakehost/);
+  assert.ok(b.has('remote', 'claude-gpu', '1') && b.has('local', 'claude', '2'));
+});
+
+test('agent lists separated by tabs or newlines work like ones separated by spaces', { skip }, (t) => {
+  const b = setup(t);
+  b.drop('local', 'codex', '1');
+  assert.strictEqual(b.once({ REMOTE_AGENTS: 'codex\tclaude-gpu' }).status, 0);
+  assert.ok(b.has('remote', 'codex', '1') && !b.has('local', 'codex', '1'));
+  assert.strictEqual(b.once({ REMOTE_AGENTS: 'codex\nclaude-gpu', LOCAL_AGENTS: 'claude\tcodex' }).status, 1);
+});
+
 test('the loop delivers waiting mail once an unreachable host is back', { skip }, async (t) => {
   const b = setup(t);
   b.drop('local', 'claude-gpu', '1');
@@ -160,10 +183,11 @@ test('an invalid BRIDGE_INTERVAL stops the loop', { skip }, (t) => {
   assert.strictEqual(r.status, 1);
 });
 
-test('a mailbox root made by the bridge is private, an existing one keeps its mode', { skip }, (t) => {
+test('a mailbox root made by the bridge is private on both sides, an existing one keeps its mode', { skip }, (t) => {
   const b = setup(t);
   assert.strictEqual(b.once().status, 0);
   assert.strictEqual(fs.statSync(b.box('local')).mode & 0o777, 0o700);
+  assert.strictEqual(fs.statSync(b.box('remote')).mode & 0o077, 0, 'the remote root too');
   fs.chmodSync(b.box('local'), 0o750);
   assert.strictEqual(b.once().status, 0);
   assert.strictEqual(fs.statSync(b.box('local')).mode & 0o777, 0o750);
