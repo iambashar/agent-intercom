@@ -104,7 +104,11 @@ async function session({ sock, timeoutMs = 15000 } = {}) {
   const ws = await connect(sock, timeoutMs);
   let id = 0;
   const pend = new Map();
-  ws.on((m) => { const p = pend.get(m.id); if (p) { pend.delete(m.id); clearTimeout(p.timer); p.resolve(m); } });
+  ws.on((m) => {
+    if (!m || typeof m !== 'object' || 'method' in m) return; // the daemon's own requests can reuse our ids
+    const p = pend.get(m.id);
+    if (p) { pend.delete(m.id); clearTimeout(p.timer); p.resolve(m); }
+  });
   ws.onClose((err) => { for (const p of pend.values()) { clearTimeout(p.timer); p.reject(err); } pend.clear(); });
   const call = (method, params) => new Promise((resolve, reject) => {
     const i = ++id;

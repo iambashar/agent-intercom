@@ -64,4 +64,34 @@ test('session() skips daemon sockets that close the connection', async () => {
   }
 });
 
+test('a socket that never answers the upgrade fails within timeoutMs', { timeout: 5000 }, async (t) => {
+  const sock = dsock(), conns = [];
+  const silent = net.createServer((c) => conns.push(c)).listen(sock);
+  t.after(() => { for (const c of conns) c.destroy(); silent.close(); });
+  const t0 = Date.now();
+  await assert.rejects(session({ sock, timeoutMs: 200 }), /timed out/);
+  assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0} ms`);
+});
+
+test('a server request with the id of a pending call is not taken as its reply', async (t) => {
+  const d = fakeDaemon(dsock(), (m, c) => {
+    if (m.method === 'initialize') return send(c, { id: m.id, result: {} });
+    if (m.method !== 'turn/start') return;
+    send(c, { id: m.id, method: 'item/commandExecution/requestApproval', params: {} });
+    send(c, { id: m.id, error: { code: -32600, message: 'turn rejected' } });
+  });
+  t.after(() => d.close());
+  const s = await session({ sock: d.sock, timeoutMs: 1000 });
+  t.after(() => s.close());
+  assert.strictEqual((await s.call('turn/start', {})).error?.message, 'turn rejected');
+});
+
+test('a null frame is ignored', async (t) => {
+  const d = fakeDaemon(dsock(), (m, c) => { if (m.id != null) { send(c, null); send(c, { id: m.id, result: { ok: true } }); } });
+  t.after(() => d.close());
+  const s = await session({ sock: d.sock, timeoutMs: 1000 });
+  t.after(() => s.close());
+  assert.strictEqual((await s.call('thread/loaded/list', {})).result.ok, true);
+});
+
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
