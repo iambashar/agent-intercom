@@ -395,7 +395,7 @@ function watchDir(dir, onChange) {
   watchers.get(dir)?.close();
   watchers.delete(dir);
   try {
-    const w = fs.watch(dir, (_ev, f) => { checkRoot(); onChange(f || ''); });
+    const w = fs.watch(dir, (ev, f) => { checkRoot(); onChange(f || '', ev); });
     w.on('error', (e) => { checkRoot(); die(`watch failed: ${e.message}`); });
     watchers.set(dir, w);
   } catch (e) {
@@ -422,9 +422,13 @@ function watchAgent(name) {
 }
 
 function watchDirs() {
-  watchDir(ROOT, (f) => {
-    // An event for the root itself: it may have been deleted and created again already, so attach everything anew.
-    if (f === path.basename(ROOT)) { watchDirs(); for (const n of agents()) scanSoon(n); return; }
+  watchDir(ROOT, (f, ev) => {
+    // An event for the root itself. A rename means it may have been deleted and created again already, so attach
+    // everything anew. A change is only its mode or times (an MCP server sets the mode when it starts): nothing to do.
+    if (f === path.basename(ROOT)) {
+      if (ev === 'rename') { watchDirs(); for (const n of agents()) scanSoon(n); }
+      return;
+    }
     if (!local(f)) return;
     watchAgent(f);
     f === 'gemini' ? flushGemini() : scanSoon(f);
