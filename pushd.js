@@ -472,6 +472,7 @@ function main() {
   fs.mkdirSync(ROOT, { recursive: true, mode: 0o700 }); // mail is private on a shared machine
   for (const n of agents()) recoverClaims(n);
   WATCH_DIRS ? watchDirs() : watchTree();
+  if (WATCH_DIRS) setInterval(checkRoot, 2000).unref(); // not every platform reports the end of a watched folder
   // Mail that arrived while the daemon was down.
   for (const n of agents()) scan(n);
   log(`agent-intercom pushd watching ${ROOT}${WATCH_DIRS ? ` (${watchers.size} folder${watchers.size === 1 ? '' : 's'})` : ''}`);

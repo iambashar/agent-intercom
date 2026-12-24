@@ -168,13 +168,19 @@ test('the loop delivers waiting mail once an unreachable host is back', { skip }
   b.drop('remote', 'claude', '2');
   fs.writeFileSync(b.p('down'), '');
   const until = async (ms, f) => { for (const end = Date.now() + ms; !f() && Date.now() < end;) await new Promise((r) => setTimeout(r, 50)); return f(); };
-  const child = spawn('/bin/bash', [BRIDGE], { env: { ...b.env, BRIDGE_INTERVAL: '1' }, stdio: 'ignore' });
-  t.after(() => new Promise((r) => { if (child.exitCode !== null) return r(); child.on('exit', r); child.kill('SIGKILL'); }));
-  assert.ok(await until(5000, () => fs.existsSync(b.p('ssh.log'))));
-  await new Promise((r) => setTimeout(r, 300));
-  fs.rmSync(b.p('down'));
-  assert.ok(await until(10000, () => b.has('remote', 'claude-gpu', '1') && b.has('local', 'claude', '2')));
-  assert.ok(fs.existsSync(path.join(b.box('remote'), 'gemini', 'inbox')), 'remote folders were not created');
+  const child = spawn('/bin/bash', [BRIDGE], { env: { ...b.env, BRIDGE_INTERVAL: '1' }, stdio: 'ignore', detached: true });
+  try {
+    assert.ok(await until(5000, () => fs.existsSync(b.p('ssh.log'))));
+    await new Promise((r) => setTimeout(r, 300));
+    fs.rmSync(b.p('down'));
+    assert.ok(await until(10000, () => b.has('remote', 'claude-gpu', '1') && b.has('local', 'claude', '2')));
+    assert.ok(fs.existsSync(path.join(b.box('remote'), 'gemini', 'inbox')), 'remote folders were not created');
+  } finally { // before setup's cleanup, which would delete the folder under a running bridge
+    // The whole group: an rsync that outlives the bridge would still be writing there.
+    const gone = new Promise((r) => { if (child.exitCode !== null) r(); else child.on('exit', r); });
+    try { process.kill(-child.pid, 'SIGKILL'); } catch {}
+    await gone;
+  }
 });
 
 test('an invalid BRIDGE_INTERVAL stops the loop', { skip }, (t) => {
