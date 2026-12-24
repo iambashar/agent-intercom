@@ -95,13 +95,21 @@ function uninstallGemini() {
   console.log('gemini: removed session hook');
 }
 
+// Homebrew's node resolves to a versioned Cellar path that the next upgrade deletes; its opt link always points to
+// the installed version.
+function stableNode() {
+  const m = process.execPath.match(/^(.*)\/Cellar\/([^/]+)\/[^/]+\/bin\/node$/);
+  const link = m && `${m[1]}/opt/${m[2]}/bin/node`;
+  return link && fs.existsSync(link) ? link : process.execPath;
+}
+
 // The push daemon has to outlive npx's cache, so it runs from a stable checkout or global install.
 function pushInstall() {
   if (__dirname.includes(`${path.sep}_npx${path.sep}`)) {
     console.error('push: run this from a global install (npm i -g agent-intercom) or a git checkout, not npx');
     process.exit(1);
   }
-  const node = process.execPath;
+  const node = stableNode();
   const script = path.join(__dirname, 'pushd.js');
   const envPath = [path.dirname(node), path.join(os.homedir(), '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'].join(':');
   if (process.platform === 'darwin') {

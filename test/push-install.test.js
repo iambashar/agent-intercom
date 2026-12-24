@@ -6,17 +6,19 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 // Runs `push install` as on Linux, with a fake systemctl that logs its arguments and fails on `failOn`.
-function pushInstall(t, failOn = 'none') {
+function pushInstall(t, failOn = 'none', execPath) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'push-install-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const log = path.join(dir, 'log'), preload = path.join(dir, 'linux.js');
   fs.writeFileSync(path.join(dir, 'systemctl'), `#!/bin/sh\necho "$*" >> "${log}"\n[ "$2" != "${failOn}" ] || { echo boom >&2; exit 1; }\n`, { mode: 0o755 });
-  fs.writeFileSync(preload, "Object.defineProperty(process, 'platform', { value: 'linux' });");
+  fs.writeFileSync(preload, "Object.defineProperty(process, 'platform', { value: 'linux' });" +
+    (execPath ? `Object.defineProperty(process, 'execPath', { value: ${JSON.stringify(execPath)} });` : ''));
   const r = spawnSync(process.execPath, ['-r', preload, path.join(__dirname, '..', 'cli.js'), 'push', 'install'], {
     encoding: 'utf8', env: { ...process.env, HOME: dir, PATH: `${dir}:${process.env.PATH}` },
   });
-  assert.ok(fs.existsSync(path.join(dir, '.config/systemd/user/agent-intercom-pushd.service')), r.stderr);
-  return { out: r.stdout, calls: fs.readFileSync(log, 'utf8').trim().split('\n') };
+  const unit = path.join(dir, '.config/systemd/user/agent-intercom-pushd.service');
+  assert.ok(fs.existsSync(unit), r.stderr);
+  return { out: r.stdout, exec: fs.readFileSync(unit, 'utf8').match(/^ExecStart=(\S+)/m)[1], calls: fs.readFileSync(log, 'utf8').trim().split('\n') };
 }
 
 test('push install on Linux restarts a daemon that is already running', (t) => {
@@ -27,4 +29,18 @@ test('push install on Linux restarts a daemon that is already running', (t) => {
 
 test('push install on Linux reports a failed restart', (t) => {
   assert.match(pushInstall(t, 'restart').out, /systemctl failed\nboom/);
+});
+
+test('push install uses the Homebrew opt link instead of the versioned node path', (t) => {
+  const brew = fs.mkdtempSync(path.join(os.tmpdir(), 'brew-'));
+  t.after(() => fs.rmSync(brew, { recursive: true, force: true }));
+  const cellar = path.join(brew, 'Cellar', 'node@22', '22.1.0');
+  fs.mkdirSync(path.join(cellar, 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(cellar, 'bin', 'node'), '');
+  const versioned = path.join(cellar, 'bin', 'node');
+  assert.strictEqual(pushInstall(t, 'none', versioned).exec, versioned); // no opt link: keep what works
+  fs.mkdirSync(path.join(brew, 'opt'));
+  fs.symlinkSync(cellar, path.join(brew, 'opt', 'node@22'));
+  assert.strictEqual(pushInstall(t, 'none', versioned).exec, path.join(brew, 'opt', 'node@22', 'bin', 'node'));
+  assert.strictEqual(pushInstall(t, 'none', '/usr/bin/node').exec, '/usr/bin/node');
 });

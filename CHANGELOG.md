@@ -6,6 +6,7 @@ All notable changes to this project. Versions follow [semver](https://semver.org
 
 ### Fixed
 - On Linux, `install --push` and `push install` restart a push daemon that is already running. Before, it kept running the old code after an update.
+- The push daemon survives a Homebrew upgrade of Node. The service pointed to a versioned path such as `Cellar/node/25.6.1`, which Homebrew deletes, so the daemon could no longer start. It now uses Homebrew's `opt` link. Run `agent-intercom push install` once to update an existing service.
 
 ## [0.3.0] - 2026-12-24
 
