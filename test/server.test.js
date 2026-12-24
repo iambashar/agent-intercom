@@ -1,0 +1,64 @@
+// server.js on its own: edge cases of the three tools, with one MCP stdio process per agent.
+const test = require('node:test');
+const assert = require('node:assert');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const SERVER = path.join(__dirname, '..', 'server.js');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function tmp(t) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-intercom-'));
+  t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  return d;
+}
+
+// HOME is always a temp dir, so not even the default mailbox can be the real one.
+function client(t, name, dir, { home = dir } = {}) {
+  const env = { PATH: process.env.PATH, HOME: home, AGENT_NAME: name };
+  if (dir) env.AGENT_MAIL_DIR = dir;
+  const p = spawn(process.execPath, [SERVER], { env });
+  t.after(() => p.kill());
+  const seen = [];
+  const waiting = new Map();
+  let buf = '';
+  p.stdout.on('data', (d) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const msg = JSON.parse(buf.slice(0, i));
+      buf = buf.slice(i + 1);
+      seen.push(msg);
+      waiting.get(msg.id)?.(msg);
+    }
+  });
+  p.stdin.on('error', () => {});
+  let n = 0;
+  const raw = (line) => p.stdin.write(line + '\n');
+  const rpc = (method, params, id = ++n) => new Promise((res) => {
+    waiting.set(id, res);
+    raw(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+  });
+  const call = async (tool, args = {}, id) => {
+    const { result } = await rpc('tools/call', { name: tool, arguments: args }, id);
+    return { text: result.content[0].text, isError: !!result.isError };
+  };
+  return { rpc, raw, call, seen };
+}
+
+test('a cancelled mail_check leaves later mail for the next one', async (t) => {
+  const dir = tmp(t);
+  const a = client(t, 'a', dir);
+  const b = client(t, 'b', dir);
+  await a.rpc('ping');
+  a.call('mail_check', { wait_seconds: 5 }, 'X');
+  await sleep(50);
+  for (const requestId of ['unknown', 'X']) a.raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId } }));
+  await a.rpc('ping');
+  await b.call('mail_send', { to: 'a', body: 'still here' });
+  await sleep(500); // longer than one poll of the cancelled wait
+  assert.match((await a.call('mail_check')).text, /still here/);
+  assert.ok(!a.seen.some((m) => m.id === 'X'), 'no response for the cancelled request');
+});

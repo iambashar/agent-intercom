@@ -107,12 +107,22 @@ const fmt = (msgs) =>
     ? msgs.map((m) => `[${m.id}] from ${m.from}${m.reply_to ? ` (re ${m.reply_to})` : ''} at ${m.sent}:\n${m.body}`).join('\n\n---\n\n')
     : 'no new messages';
 
-async function check({ wait_seconds = 0 }) {
+const waits = new Map(); // request id -> cancel function, for each mail_check that is still waiting
+
+async function check({ wait_seconds = 0 }, id) {
   const end = Date.now() + Math.min(Number(wait_seconds) || 0, 300) * 1000;
-  for (;;) {
-    const msgs = drain();
-    if (msgs.length || Date.now() >= end) return fmt(msgs);
-    await new Promise((r) => setTimeout(r, 400));
+  let cancelled = false;
+  let wake = () => {};
+  waits.set(id, () => { cancelled = true; wake(); });
+  try {
+    for (;;) {
+      if (cancelled) return undefined; // nobody reads the answer, so leave the mail for the next check
+      const msgs = drain();
+      if (msgs.length || Date.now() >= end) return fmt(msgs);
+      await new Promise((r) => { const timer = setTimeout(r, 400); wake = () => { clearTimeout(timer); r(); }; });
+    }
+  } finally {
+    waits.delete(id);
   }
 }
 
@@ -144,13 +154,19 @@ async function handle(req) {
       const { name, arguments: a = {} } = req.params;
       try {
         if (name === 'mail_send') return text(send(a));
-        if (name === 'mail_check') return text(await check(a));
+        if (name === 'mail_check') {
+          const got = await check(a, req.id);
+          return got === undefined ? undefined : text(got);
+        }
         if (name === 'mail_peers') return text(peers());
         throw new Error(`unknown tool ${name}`);
       } catch (e) {
         return { ...text(`error: ${e.message}`), isError: true };
       }
     }
+    case 'notifications/cancelled':
+      waits.get(req.params?.requestId)?.();
+      return undefined;
     case 'ping':
       return {};
     default:
