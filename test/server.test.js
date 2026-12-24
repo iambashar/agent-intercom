@@ -126,3 +126,16 @@ test('mail_send refuses bad input and writes nothing', async (t) => {
   assert.deepStrictEqual(fs.readdirSync(dir), ['a']);
   for (const reply_to of [undefined, null, '', '1-abc']) assert.match((await a.call('mail_send', { to: ' codex\n', body: 'x', reply_to })).text, /^sent \S+ to codex/);
 });
+
+test('mail_send says how a session address is delivered', async (t) => {
+  const dir = tmp(t);
+  const a = client(t, 'a', dir);
+  await a.rpc('ping');
+  const note = async (to) => (await a.call('mail_send', { to, body: 'x' })).text.replace(/^sent \S+ to \S+/, '');
+  assert.strictEqual(await note('claude.api'), ' (session address: delivered by live push only if a session named "api" is open now; mail_check as "claude" does not read it)');
+  assert.strictEqual(await note('codex'), ' (no agent named "codex" has started yet; it will see this when it does)');
+  assert.match(await note('helper.api'), /no agent named "helper\.api" has started yet/);
+  fs.writeFileSync(path.join(dir, 'claude.api', 'alive'), String(Date.now()));
+  assert.strictEqual(await note('claude.api'), '');
+  assert.strictEqual(await note('a'), '');
+});

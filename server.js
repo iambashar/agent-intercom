@@ -87,8 +87,10 @@ function send({ to, body, reply_to }) {
   const tmp = path.join(dir(to, 'inbox'), `.${id}.tmp`);
   fs.writeFileSync(tmp, JSON.stringify(msg));
   fs.renameSync(tmp, path.join(dir(to, 'inbox'), `${id}.json`)); // atomic: reader never sees half a file
-  const alive = path.join(ROOT, to, 'alive');
-  const note = fs.existsSync(alive) ? '' : ` (no agent named "${to}" has started yet; it will see this when it does)`;
+  const [, kind, session] = to.match(/^(claude|codex|gemini)\.(.+)/) || [];
+  const note = fs.existsSync(path.join(ROOT, to, 'alive')) ? ''
+    : kind ? ` (session address: delivered by live push only if a session named "${session}" is open now; mail_check as "${kind}" does not read it)`
+    : ` (no agent named "${to}" has started yet; it will see this when it does)`;
   return `sent ${id} to ${to}${note}`;
 }
 
