@@ -37,6 +37,7 @@ function drop(to, body, { cwd } = {}) {
 }
 
 // A fake Claude Code session: registry entry, key file and a socket that records each JSON line it gets.
+let fakes = 0;
 function fakeClaude(name, updatedAt, { hangUp = false, cwd } = {}) {
   const sock = path.join(tmp, `${name}.sock`);
   const token = crypto.randomBytes(16).toString('hex');
@@ -53,7 +54,7 @@ function fakeClaude(name, updatedAt, { hangUp = false, cwd } = {}) {
   const pid = process.pid;
   const reg = { pid, sessionId: crypto.randomUUID(), name, cwd, messagingSocketPath: sock, statusUpdatedAt: updatedAt };
   // Registry files are keyed by pid, so each fake session gets its own sessions dir entry name via a fake pid file.
-  const fakePid = pid + Math.floor(Math.random() * 1000) + 1;
+  const fakePid = pid + ++fakes;
   const hash = crypto.createHash('sha256').update(path.resolve(sock)).digest('hex');
   fs.writeFileSync(path.join(CLAUDE, 'sessions', `${fakePid}.json`), JSON.stringify(reg));
   fs.writeFileSync(path.join(CLAUDE, 'sessions', `${pid}.${hash}.key`), JSON.stringify({ peerToken: token }));
