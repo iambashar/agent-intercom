@@ -4,6 +4,8 @@ All notable changes to this project. Versions follow [semver](https://semver.org
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-24
+
 ### Added
 - Live push reaches Claude Code sessions that run from another settings folder, for example with a local model. `claude.deepseek` goes to the open session of `~/.claude-deepseek`. Mail to plain `claude` goes only to sessions of the main folder.
 
@@ -144,7 +146,8 @@ First public release, published as `agent-intercom` on npm.
 - Recipient names such as `..` could write outside the mailbox.
 - `agy-register.sh` needed zsh; it is POSIX `sh` now, with quoted paths.
 
-[Unreleased]: https://github.com/iambashar/agent-intercom/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/iambashar/agent-intercom/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/iambashar/agent-intercom/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/iambashar/agent-intercom/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/iambashar/agent-intercom/compare/v0.2.6...v0.3.0
 [0.2.6]: https://github.com/iambashar/agent-intercom/compare/v0.2.5...v0.2.6
