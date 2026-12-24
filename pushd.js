@@ -26,13 +26,19 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { retu
 const routes = () => { try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'routes.json'), 'utf8')); } catch { return {}; } };
 const readJson = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
 
+// Logs `line` for a file only when `key` differs from the last one logged for it, so a waiting or unreadable
+// file doesn't add a line on every scan.
+const noted = new Map(); // file -> key
+const noteOnce = (file, key, line) => { if (noted.get(file) !== key) { noted.set(file, key); log(line); } };
+const version = (st) => `${st.size}:${st.mtimeMs}`;
+
 // / and the home directory contain every project, so neither counts as one, for the sender or a session.
 const broad = (p) => p === path.parse(p).root || p === path.resolve(os.homedir());
 
 // How many directory levels apart two working directories are when one is the other or inside it, else
 // Infinity. 0 is the same directory. A session in a parent such as ~/work is a match too, but a weaker one.
 function projectDistance(a, b) {
-  if (!a || !b) return Infinity;
+  if (!a || !b || typeof a !== 'string' || typeof b !== 'string') return Infinity;
   const x = path.resolve(a), y = path.resolve(b);
   if (broad(x) || broad(y)) return Infinity;
   const [outer, inner] = x.length <= y.length ? [x, y] : [y, x];
@@ -73,6 +79,8 @@ function claudePush(sess, m) {
   const hash = crypto.createHash('sha256').update(path.resolve(sess.messagingSocketPath)).digest('hex');
   const key = readJson(path.join(CLAUDE_SESSIONS, `${sess.pid}.${hash}.key`));
   if (!key?.peerToken) throw new Error(`no peer key for claude pid ${sess.pid}`);
+  // Built before connecting: an exception inside the connect callback would take the daemon down.
+  const user = JSON.stringify({ type: 'user', message: { role: 'user', content: render(m) }, from: `agent-intercom:${m.from}` });
   return new Promise((resolve, reject) => {
     let done = false;
     const finish = (err) => {
@@ -84,8 +92,7 @@ function claudePush(sess, m) {
     };
     const c = net.createConnection({ path: sess.messagingSocketPath }, () => {
       c.write(JSON.stringify({ type: 'auth', token: key.peerToken }) + '\n');
-      c.write(JSON.stringify({ type: 'user', message: { role: 'user', content: render(m) }, from: `agent-intercom:${m.from}` }) + '\n',
-        () => { setTimeout(() => { c.end(); finish(); }, 300); });
+      c.write(user + '\n', () => { setTimeout(() => { c.end(); finish(); }, 300); });
     });
     const timer = setTimeout(() => finish(new Error('claude socket timeout')), 5000);
     c.on('error', finish);
@@ -180,11 +187,21 @@ async function target(kind, want, cwd) {
   return null;
 }
 
+// The message in an inbox file, or null (noted in the log) when it isn't one; the file then stays where it is.
+function readMessage(name, file) {
+  const m = readJson(file);
+  if (m && [m.id, m.from, m.body].every((x) => typeof x === 'string')) return typeof m.reply_to === 'string' ? m : { ...m, reply_to: null };
+  let st;
+  try { st = fs.statSync(file); } catch { return null; } // mail_check took it first
+  noteOnce(file, version(st), `${path.basename(file)} -> ${name}: not a readable message (needs JSON with string id, from and body), left in inbox`);
+  return null;
+}
+
 // Push one inbox file. Throws on a failed push, after putting the file back in the inbox.
 async function deliver(name, file) {
   const [kind, ...rest] = name.split('.');
   const want = rest.join('.') || routes()[name] || routes()[kind];
-  const m = readJson(file);
+  const m = readMessage(name, file);
   if (!m) return;
   const t = await target(kind, want, m.cwd);
   if (!t) return log(`${m.id} -> ${name}: no live session, left in inbox`);
@@ -204,6 +221,18 @@ const RETRY_MS = Number(process.env.AGENT_MAIL_RETRY_MS) || 30000;
 const busy = new Set();
 const again = new Set();
 const backoff = new Map(); // file -> time before which a failed push is not retried
+
+// Drops what is remembered about files that have left this inbox (a claimed one still counts as present).
+function forgetGone(inbox, files) {
+  const here = new Set(files);
+  for (const known of [noted, backoff]) {
+    for (const file of known.keys()) {
+      if (path.dirname(file) !== inbox || here.has(path.basename(file))) continue;
+      if (!fs.existsSync(`${file}.pushing`) && !fs.existsSync(file)) known.delete(file);
+    }
+  }
+}
+
 async function scan(name) {
   if (busy.has(name)) { again.add(name); return; }
   busy.add(name);
@@ -213,9 +242,16 @@ async function scan(name) {
       const inbox = path.join(ROOT, name, 'inbox');
       let files = [];
       try { files = fs.readdirSync(inbox).filter((f) => f.endsWith('.json')).sort(); } catch {}
+      forgetGone(inbox, files);
       for (const f of files) {
         const file = path.join(inbox, f);
         if ((backoff.get(file) || 0) > Date.now()) continue;
+        try {
+          if (!fs.lstatSync(file).isFile()) { // reading a FIFO would block forever
+            noteOnce(file, 'type', `${f} -> ${name}: not a regular file, left in inbox`);
+            continue;
+          }
+        } catch { continue; } // mail_check took it first
         try {
           await deliver(name, file);
           backoff.delete(file);
