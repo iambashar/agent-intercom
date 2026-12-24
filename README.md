@@ -66,7 +66,7 @@ npm i -g agent-intercom
 agent-intercom install --push
 ```
 
-Pass the same `--only` and `--*-name` options you installed with. On Linux, also run `systemctl --user restart agent-intercom-pushd`. Then restart your CLIs.
+Pass the same `--only` and `--*-name` options you installed with. On Linux with 0.3.0 or older, also run `systemctl --user restart agent-intercom-pushd`. Then restart your CLIs.
 
 </details>
 

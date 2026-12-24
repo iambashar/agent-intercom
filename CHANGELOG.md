@@ -4,6 +4,9 @@ All notable changes to this project. Versions follow [semver](https://semver.org
 
 ## [Unreleased]
 
+### Fixed
+- On Linux, `install --push` and `push install` restart a push daemon that is already running. Before, it kept running the old code after an update.
+
 ## [0.3.0] - 2026-12-24
 
 ### Added

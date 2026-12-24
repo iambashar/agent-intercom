@@ -136,7 +136,9 @@ Restart=always
 [Install]
 WantedBy=default.target
 `);
-    const r = spawnSync('systemctl', ['--user', 'enable', '--now', 'agent-intercom-pushd.service'], { encoding: 'utf8' });
+    // enable --now leaves a running daemon on the old code, so restart it; restart also starts a stopped one.
+    let r = spawnSync('systemctl', ['--user', 'enable', 'agent-intercom-pushd.service'], { encoding: 'utf8' });
+    if (r.status === 0) r = spawnSync('systemctl', ['--user', 'restart', 'agent-intercom-pushd.service'], { encoding: 'utf8' });
     console.log(r.status === 0 ? 'push: daemon running (systemd --user agent-intercom-pushd)' : `push: systemctl failed\n${r.stderr}`);
   } else console.log(`push: no service manager support for ${process.platform}; run "agent-intercom push run" yourself`);
 }
