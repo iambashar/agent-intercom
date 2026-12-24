@@ -113,3 +113,18 @@ test('agy-register.sh asks for a command that a shell can run, whatever folder i
   const run = spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8', input: '', env: { PATH: process.env.PATH, HOME: root, ANTIGRAVITY_CSRF_TOKEN: 'tok' } });
   assert.match(run.stderr, /^agy-register: /m);
 });
+
+test('agy-register.sh asks for nothing when it cannot find the agy process', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-none-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // Fakes for both lookups, so that an agy above this test run is not found either.
+  for (const f of ['python3', 'ps']) fs.writeFileSync(path.join(dir, f), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const env = { PATH: `${dir}${path.delimiter}${process.env.PATH}`, HOME: dir, AGENT_MAIL_DIR: path.join(dir, 'mail') };
+  const hook = spawnSync('/bin/sh', [SCRIPT], { encoding: 'utf8', input: '{"conversationId":"conv"}', env });
+  assert.strictEqual(hook.status, 0, hook.stderr);
+  assert.deepStrictEqual(JSON.parse(hook.stdout || 'null'), {});
+  assert.match(hook.stderr, /^agy-register: could not find the agy process .*live push is off/);
+  const reg = spawnSync('/bin/sh', [SCRIPT], { encoding: 'utf8', input: '', env: { ...env, ...full } });
+  assert.strictEqual(reg.status, 1, reg.stdout);
+  assert.match(reg.stderr, /could not find the agy process .*python3 on macOS.*ps on Linux/);
+});

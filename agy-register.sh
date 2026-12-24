@@ -45,7 +45,7 @@ fi
 # From run_command the token is set: never fall through to hook mode, which reads stdin and would hang.
 if [ -n "$ANTIGRAVITY_CSRF_TOKEN" ]; then
   if [ -z "$agy_pid" ]; then
-    echo "agy-register: could not find the agy process above pid $$" >&2
+    echo "agy-register: could not find the agy process above pid $$ (this needs python3 on macOS, ps on Linux)" >&2
     exit 1
   fi
   if [ -z "$ANTIGRAVITY_CONVERSATION_ID" ] || [ -z "$ANTIGRAVITY_LS_ADDRESS" ]; then
@@ -85,6 +85,13 @@ print(json.dumps(rec))') || {
     exit 1
   }
   echo "registered agy pid $agy_pid conversation $ANTIGRAVITY_CONVERSATION_ID${session_name:+ name $session_name} for agent-intercom push"
+  exit 0
+fi
+
+# Registering would fail too, so do not ask the agent for it.
+if [ -z "$agy_pid" ]; then
+  echo "agy-register: could not find the agy process above pid $$ (this needs python3 on macOS, ps on Linux), so live push is off for this session" >&2
+  echo "{}"
   exit 0
 fi
 
