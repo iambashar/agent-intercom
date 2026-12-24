@@ -7,13 +7,15 @@ const { spawnSync } = require('child_process');
 
 const SCRIPT = path.join(__dirname, '..', 'agy-register.sh');
 
-// Runs the script under a process named agy (a symlink to node), with stdin held open as agy's shell tool does.
-function register(t, env, { cwd, args = [] } = {}) {
+// Runs the script under a process named agy (a symlink to node). Stdin is held open, as agy's shell tool does, unless
+// `input` is given (hook mode).
+function register(t, env, { cwd, args = [], script = SCRIPT, input } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-register-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const agy = path.join(dir, 'agy');
   fs.symlinkSync(process.execPath, agy);
-  const code = `const c = require('child_process').spawn('/bin/sh', ${JSON.stringify([SCRIPT, ...args])}, { stdio: ['pipe', 'inherit', 'inherit'] });
+  const code = `const c = require('child_process').spawn('/bin/sh', ${JSON.stringify([script, ...args])}, { stdio: ['pipe', 'inherit', 'inherit'] });
+    ${input === undefined ? '' : `c.stdin.end(${JSON.stringify(input)});`}
     const k = setTimeout(() => { c.kill('SIGKILL'); process.exit(99); }, 8000);
     c.on('exit', (s) => { clearTimeout(k); process.exit(s); });`;
   const base = { ...process.env };
@@ -21,8 +23,17 @@ function register(t, env, { cwd, args = [] } = {}) {
   const r = spawnSync(agy, ['-e', code], { encoding: 'utf8', cwd, env: { ...base, AGENT_MAIL_DIR: dir, ...env } });
   const sessions = path.join(dir, 'gemini', 'sessions');
   const files = fs.existsSync(sessions) ? fs.readdirSync(sessions) : [];
-  const name = files.length ? JSON.parse(fs.readFileSync(path.join(sessions, files[0]), 'utf8')).name : undefined;
-  return { ...r, files, name };
+  const done = files.find((f) => f.endsWith('.json'));
+  const record = done && JSON.parse(fs.readFileSync(path.join(sessions, done), 'utf8'));
+  return { ...r, files, record, name: record?.name };
+}
+
+// A temp folder holding an executable python3 that always fails, to put first on PATH.
+function brokenPython(t) {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-nopy-'));
+  t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(bin, 'python3'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  return `${bin}${path.delimiter}${process.env.PATH}`;
 }
 
 const full = { ANTIGRAVITY_CSRF_TOKEN: 'tok', ANTIGRAVITY_CONVERSATION_ID: 'conv', ANTIGRAVITY_LS_ADDRESS: 'localhost:9' };
@@ -63,4 +74,25 @@ test('agy-register.sh names a session after its repository, worktree parent, sub
   assert.strictEqual(register(t, full, { cwd: wt }).name, 'my-repo');
   assert.strictEqual(register(t, full, { cwd: path.join(repo, 'vendor', 'sub') }).name, 'sub');
   assert.strictEqual(register(t, full, { cwd: plain }).name, 'plain-dir');
+});
+
+test('agy-register.sh does not report a registration when python3 fails', (t) => {
+  const r = register(t, { ...full, PATH: brokenPython(t) });
+  assert.strictEqual(r.status, 1, r.stdout);
+  assert.doesNotMatch(r.stdout, /registered/);
+  assert.match(r.stderr, /^agy-register: python3 failed/m);
+  assert.deepStrictEqual(r.files, []);
+});
+
+test('agy-register.sh does not report a registration when the sessions folder is not writable', { skip: process.getuid?.() === 0 && 'root can write anywhere' }, (t) => {
+  const mail = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ro-'));
+  const sessions = path.join(mail, 'gemini', 'sessions');
+  t.after(() => { fs.chmodSync(sessions, 0o700); fs.rmSync(mail, { recursive: true, force: true }); });
+  fs.mkdirSync(sessions, { recursive: true });
+  fs.chmodSync(sessions, 0o500);
+  const r = register(t, { ...full, AGENT_MAIL_DIR: mail });
+  assert.strictEqual(r.status, 1, r.stdout);
+  assert.doesNotMatch(r.stdout, /registered/);
+  assert.match(r.stderr, /^agy-register: could not write /m);
+  assert.deepStrictEqual(fs.readdirSync(sessions), []);
 });

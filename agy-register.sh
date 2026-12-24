@@ -69,13 +69,21 @@ if [ -n "$ANTIGRAVITY_CSRF_TOKEN" ] && [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && 
   fi
   # mail_send only accepts letters, digits, _ and - in an address, so a given name is cleaned up too.
   session_name=$(printf '%s' "$session_name" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_-]+/-/g; s/^-+//; s/-+$//')
-  PID=$agy_pid CWD=$PWD SESSION_NAME=$session_name python3 -c 'import json,os,time
+  rec=$(PID=$agy_pid CWD=$PWD SESSION_NAME=$session_name python3 -c 'import json,os,time
 e=os.environ
 rec={"pid":int(e["PID"]),"conversationId":e["ANTIGRAVITY_CONVERSATION_ID"],"cwd":e["CWD"],
 "lsAddress":e["ANTIGRAVITY_LS_ADDRESS"],"csrfToken":e["ANTIGRAVITY_CSRF_TOKEN"],"updatedAt":int(time.time()*1000)}
 if e.get("SESSION_NAME"): rec["name"]=e["SESSION_NAME"]
-print(json.dumps(rec))' \
-    > "$d/$agy_pid.json.tmp" && mv "$d/$agy_pid.json.tmp" "$d/$agy_pid.json"
+print(json.dumps(rec))') || {
+    echo "agy-register: python3 failed, so this session is not registered for live push" >&2
+    exit 1
+  }
+  reg=$d/$agy_pid.json
+  { printf '%s\n' "$rec" > "$reg.tmp" && mv -f "$reg.tmp" "$reg"; } 2>/dev/null || {
+    rm -f "$reg.tmp"
+    echo "agy-register: could not write $reg, so this session is not registered for live push" >&2
+    exit 1
+  }
   echo "registered agy pid $agy_pid conversation $ANTIGRAVITY_CONVERSATION_ID${session_name:+ name $session_name} for agent-intercom push"
   exit 0
 fi
