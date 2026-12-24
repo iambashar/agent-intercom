@@ -26,7 +26,8 @@ const USAGE = `agent-intercom <command>
   push run         run the push daemon in the foreground
   status
   watch <name>     print a line per new message (for Claude Code's Monitor)
-  serve            run the MCP server on stdio (what the clients launch)`;
+  serve            run the MCP server on stdio (what the clients launch)
+  --version        print the version`;
 
 const die = (msg) => { console.error(msg); process.exit(1); };
 
@@ -63,6 +64,9 @@ function serverCommand() {
 
 // Reports a failed step and lets the remaining ones run.
 const fail = (msg) => { console.log(msg); process.exitCode = 1; };
+
+// Mail is private; an existing folder keeps its mode.
+const makeRoot = () => fs.mkdirSync(ROOT, { recursive: true, mode: 0o700 });
 
 const why = (r) => r.error?.message || r.stderr;
 
@@ -160,6 +164,7 @@ function installGemini(name) {
   if (r.status !== 0) return fail(`gemini: failed; any previous entry was already removed, so fix this and run install again\n${why(r)}`);
   // The hook lets each live agy session register itself so the push daemon can reach it. It is copied into the
   // mailbox because __dirname may be npx's cache, which npm can delete at any time.
+  makeRoot();
   const script = path.join(ROOT, 'bin', 'agy-register.sh');
   fs.mkdirSync(path.dirname(script), { recursive: true });
   fs.copyFileSync(path.join(__dirname, 'agy-register.sh'), script);
@@ -282,7 +287,7 @@ function uninstall() {
 
 function status() {
   if (!fs.existsSync(ROOT)) return console.log(`no mailbox yet at ${ROOT}`);
-  for (const d of fs.readdirSync(ROOT, { withFileTypes: true }).filter((x) => x.isDirectory())) {
+  for (const d of fs.readdirSync(ROOT, { withFileTypes: true }).filter((x) => fs.existsSync(path.join(ROOT, x.name, 'inbox')))) {
     const n = (s) => (fs.existsSync(path.join(ROOT, d.name, s)) ? fs.readdirSync(path.join(ROOT, d.name, s)).filter((f) => f.endsWith('.json')).length : 0);
     console.log(`${d.name}: ${n('inbox')} unread, ${n('read')} read`);
   }
@@ -292,6 +297,7 @@ function status() {
 // under Claude Code's Monitor tool: each line wakes the session, which then calls mail_check.
 function watch(name) {
   const inbox = path.join(ROOT, name, 'inbox');
+  makeRoot();
   fs.mkdirSync(inbox, { recursive: true });
   const seen = new Set();
   const tick = () => {
@@ -334,8 +340,12 @@ switch (help ? '--help' : cmd) {
     status();
     break;
   case 'watch':
-    if (!rest[0]) { console.error('usage: agent-intercom watch <name>'); process.exit(1); }
+    if (!NAME.test(rest[0] || '')) die(`usage: agent-intercom watch <name>${rest[0] ? ` ("${rest[0]}" is not a valid name: use letters, digits, _ and -, with optional .session suffixes)` : ''}`);
     watch(rest[0]);
+    break;
+  case '-v':
+  case '--version':
+    console.log(require('./package.json').version);
     break;
   case undefined:
   case '-h':

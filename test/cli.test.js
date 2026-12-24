@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 const CLI = path.join(__dirname, '..', 'cli.js');
 const BEGIN = '# >>> agent-intercom (managed) >>>';
@@ -309,4 +309,36 @@ test('install --push notes a name that live push does not reach', (t) => {
   assert.deepStrictEqual(noted('--claude-name', 'claude-api'), []);
   assert.deepStrictEqual(noted('--push', '--only', 'codex', '--claude-name', 'claude-api'), []);
   assert.strictEqual(s.run(['install', '--push', '--claude-name', 'claude-api']).code, 0);
+});
+
+test('watch rejects an invalid name and creates a private mailbox for a new one', async (t) => {
+  const s = sandbox(t), root = path.join(s.home, 'mail', 'box');
+  const r = s.run(['watch', '../../x'], { env: { AGENT_MAIL_DIR: root } });
+  assert.strictEqual(r.code, 1);
+  assert.match(r.err, /usage: agent-intercom watch <name>/);
+  assert.ok(!fs.existsSync(path.join(s.home, 'mail')) && !fs.existsSync(path.join(s.home, 'x')));
+
+  const child = spawn(process.execPath, [CLI, 'watch', 'new.one'], { stdio: 'ignore', env: { HOME: s.home, PATH: s.bin, AGENT_MAIL_DIR: root } });
+  t.after(() => child.kill());
+  const inbox = path.join(root, 'new.one', 'inbox');
+  for (let i = 0; i < 100 && !fs.existsSync(inbox); i++) await new Promise((ok) => setTimeout(ok, 50));
+  assert.ok(fs.existsSync(inbox));
+  assert.strictEqual(fs.statSync(root).mode & 0o777, 0o700);
+});
+
+test('install creates the mailbox with mode 0700 and leaves an existing one alone', (t) => {
+  const s = sandbox(t), root = path.join(s.home, '.agent-mail'), mode = () => fs.statSync(root).mode & 0o777;
+  s.run(['install', '--only', 'gemini']);
+  assert.strictEqual(mode(), 0o700);
+  fs.chmodSync(root, 0o755);
+  s.run(['install', '--only', 'gemini']);
+  assert.strictEqual(mode(), 0o755);
+});
+
+test('status lists only agents, and --version prints the version', (t) => {
+  const s = sandbox(t);
+  fs.mkdirSync(path.join(s.home, '.agent-mail', 'bin'), { recursive: true });
+  fs.mkdirSync(path.join(s.home, '.agent-mail', 'claude', 'inbox'), { recursive: true });
+  assert.strictEqual(s.run(['status']).out, 'claude: 0 unread, 0 read\n');
+  for (const f of ['--version', '-v']) assert.strictEqual(s.run([f]).out, `${require('../package.json').version}\n`);
 });
