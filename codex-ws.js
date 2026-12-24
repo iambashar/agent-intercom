@@ -32,10 +32,11 @@ function connect(sock, timeoutMs = 15000) {
     // A frozen daemon still accepts connections, so waiting for the upgrade needs its own limit.
     const timer = setTimeout(() => shut(new Error('codex daemon WebSocket upgrade timed out')), timeoutMs);
     const api = {
-      send: (o) => { if (!closed) c.write(frame(1, JSON.stringify(o))); },
+      // False when the connection is already gone and nothing was written.
+      send: (o) => { if (closed || !c.writable) return false; c.write(frame(1, JSON.stringify(o))); return true; },
       on: (f) => handlers.push(f),
       onClose: (f) => closers.push(f),
-      close: () => { if (!closed) { c.write(frame(8, '')); c.end(); } closed = true; },
+      close: () => { if (!closed) { c.write(frame(8, '')); c.end(); setTimeout(() => c.destroy(), 500).unref(); } closed = true; },
     };
     c.on('connect', () => c.write(`GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString('base64')}\r\nSec-WebSocket-Version: 13\r\n\r\n`));
     c.on('data', (d) => {
@@ -114,7 +115,10 @@ async function session({ sock, timeoutMs = 15000 } = {}) {
     const i = ++id;
     const timer = setTimeout(() => { pend.delete(i); reject(new Error(`codex ${method} timed out`)); }, timeoutMs);
     pend.set(i, { resolve, reject, timer });
-    ws.send({ jsonrpc: '2.0', id: i, method, params });
+    if (ws.send({ jsonrpc: '2.0', id: i, method, params })) return;
+    pend.delete(i);
+    clearTimeout(timer);
+    reject(Object.assign(new Error(`codex ${method} not sent: the daemon connection is closed`), { sent: false }));
   });
   try {
     await call('initialize', { clientInfo: { name: 'agent-intercom', version: '0' } });

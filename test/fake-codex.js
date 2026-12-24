@@ -2,8 +2,9 @@
 const net = require('node:net');
 
 // Completes the WebSocket upgrade, decodes masked client frames, and hands each JSON-RPC message to `reply(msg, socket)`.
-function fakeDaemon(sock, reply) {
-  const server = net.createServer((c) => {
+// `opts` goes to net.createServer; { allowHalfOpen: true } makes a daemon that never closes its side.
+function fakeDaemon(sock, reply, opts = {}) {
+  const server = net.createServer(opts, (c) => {
     let buf = Buffer.alloc(0), open = false;
     c.on('data', (d) => {
       buf = Buffer.concat([buf, d]);
