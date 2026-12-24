@@ -26,6 +26,9 @@ function serverCommand() {
     : { command: 'npx', args: ['-y', 'agent-intercom', 'serve'] };
 }
 
+// Reports a failed step and lets the remaining ones run.
+const fail = (msg) => { console.log(msg); process.exitCode = 1; };
+
 const has = (bin) => spawnSync('which', [bin]).status === 0;
 
 function installClaude(name) {
@@ -36,6 +39,14 @@ function installClaude(name) {
   console.log(r.status === 0 ? `claude: registered as "${name}" (user scope). Restart Claude Code.` : `claude: failed\n${r.stderr}`);
 }
 
+const OURS = /^\s*\[\s*["']?mcp_servers["']?\s*\.\s*(?:agent-intercom|"agent-intercom"|'agent-intercom')\s*(?:\.\s*(.+?)\s*)?\]\s*(?:#.*)?$/;
+// The two tables install writes: the server itself (no sub-key) and its env.
+const written = (sub) => sub === undefined || /^["']?env["']?$/.test(sub);
+const isWritten = (line) => { const m = line.match(OURS); return !!m && written(m[1]); };
+
+const unclosed = (text) => { const l = text.split('\n').map((x) => x.trim()); return l.lastIndexOf(BEGIN) > l.lastIndexOf(END); };
+const UNCLOSED = `codex: ${CODEX_CONFIG} has "${BEGIN}" but no closing "${END}" after it. Left unchanged: delete that line and the [mcp_servers.agent-intercom] tables below it, then run this again.`;
+
 function stripBlock(text) {
   const re = new RegExp(`\\n?${BEGIN.replace(/[>()]/g, '\\$&')}[\\s\\S]*?${END.replace(/[<()]/g, '\\$&')}\\n?`);
   return text.replace(re, '\n');
@@ -45,9 +56,9 @@ function installCodex(name) {
   if (!fs.existsSync(path.dirname(CODEX_CONFIG))) return console.log('codex: ~/.codex not found, skipped');
   const { command, args } = serverCommand();
   const cur = fs.existsSync(CODEX_CONFIG) ? fs.readFileSync(CODEX_CONFIG, 'utf8') : '';
-  if (/\[mcp_servers\.agent-mail\]/.test(stripBlock(cur))) {
-    return console.log('codex: an unmanaged [mcp_servers.agent-intercom] block already exists, left alone');
-  }
+  if (unclosed(cur)) return fail(UNCLOSED);
+  const mine = stripBlock(cur).split('\n').find(isWritten);
+  if (mine) return fail(`codex: ${CODEX_CONFIG} already has a hand-written ${mine.trim()}. Left unchanged: remove its [mcp_servers.agent-intercom] tables and run install again, or keep yours.`);
   if (cur) fs.copyFileSync(CODEX_CONFIG, `${CODEX_CONFIG}.bak-agentmail`);
   const block = [
     BEGIN,
@@ -63,6 +74,7 @@ function installCodex(name) {
   ].join('\n');
   fs.writeFileSync(CODEX_CONFIG, stripBlock(cur).replace(/\s*$/, '\n\n') + block);
   console.log(`codex: registered as "${name}" in ${CODEX_CONFIG}. Restart Codex.`);
+  if (/^\s*\[\s*mcp_servers\s*\.\s*["']?agent-mail["']?\s*\]/m.test(cur)) console.log('codex: the old [mcp_servers.agent-mail] entry is still there too; you can remove it by hand');
 }
 
 function installGemini(name) {
@@ -168,7 +180,8 @@ function uninstall() {
   if (has('claude')) spawnSync('claude', ['mcp', 'remove', '-s', 'user', 'agent-intercom'], { stdio: 'inherit' });
   if (fs.existsSync(CODEX_CONFIG)) {
     const cur = fs.readFileSync(CODEX_CONFIG, 'utf8');
-    if (cur.includes(BEGIN)) {
+    if (unclosed(cur)) fail(UNCLOSED);
+    else if (cur.includes(BEGIN)) {
       fs.writeFileSync(CODEX_CONFIG, stripBlock(cur));
       console.log('codex: removed managed block');
     } else console.log('codex: no managed block found (remove [mcp_servers.agent-intercom] by hand if you added it yourself)');
