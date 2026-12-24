@@ -6,7 +6,8 @@
 //   gemini[.<session-name|conversation-prefix>] -> agy `agentapi send-message` (sessions self-register via agy-register.sh)
 // No live session -> the file stays in the inbox and the agent reads it with mail_check as before.
 // A message is claimed (renamed to <id>.json.pushing, which mail_check ignores) before it is pushed, so it is
-// delivered once: either by the push or by mail_check, never both.
+// delivered once: either by the push or by mail_check. Only when a push ends without a clear result (a timeout or a
+// dropped connection) can both show it: the file goes back to the inbox and is not pushed again.
 // Default session per agent: <mailbox>/routes.json, e.g. {"claude": "my-session"}; else the most recently active
 // session in the sender's project (same working directory, or one inside the other, never / or ~); else the most
 // recently active.
@@ -21,10 +22,10 @@ const { execFile } = require('child_process');
 const ROOT = process.env.AGENT_MAIL_DIR || path.join(os.homedir(), '.agent-mail');
 const CLAUDE_SESSIONS = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'sessions');
 const AGY = process.env.AGY_BIN || 'agy';
+const CODEX_TIMEOUT_MS = Number(process.env.AGENT_MAIL_CODEX_TIMEOUT_MS) || 15000; // per call
 const AGY_TIMEOUT_MS = Number(process.env.AGENT_MAIL_AGY_TIMEOUT_MS) || 20000;
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-const routes = () => { try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'routes.json'), 'utf8')); } catch { return {}; } };
 const readJson = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
 
 // Logs `line` for a file only when `key` differs from the last one logged for it, so a waiting or unreadable
@@ -33,8 +34,20 @@ const noted = new Map(); // file -> key
 const noteOnce = (file, key, line) => { if (noted.get(file) !== key) { noted.set(file, key); log(line); } };
 const version = (st) => `${st.size}:${st.mtimeMs}`;
 
+function routes() {
+  const p = path.join(ROOT, 'routes.json');
+  let st;
+  try { st = fs.statSync(p); } catch { return {}; }
+  const r = st.isFile() ? readJson(p) : null;
+  if (r && typeof r === 'object' && !Array.isArray(r)) return r;
+  noteOnce(p, version(st), `${p} ignored: not a readable JSON object`);
+  return {};
+}
+
 // / and the home directory contain every project, so neither counts as one, for the sender or a session.
-const broad = (p) => p === path.parse(p).root || p === path.resolve(os.homedir());
+const HOMES = [path.resolve(os.homedir())];
+try { HOMES.push(fs.realpathSync(os.homedir())); } catch {}
+const broad = (p) => p === path.parse(p).root || HOMES.includes(p);
 
 // How many directory levels apart two working directories are when one is the other or inside it, else
 // Infinity. 0 is the same directory. A session in a parent such as ~/work is a match too, but a weaker one.
@@ -47,11 +60,11 @@ function projectDistance(a, b) {
   return inner.split(path.sep).length - outer.split(path.sep).length;
 }
 
-// The addressed session; else the closest one to the sender's project (most recent on a tie); else the most
-// recently active one.
-function pick(list, want, match, cwd) {
+// The addressed session (an exact match before an id prefix); else the closest one to the sender's project (most
+// recent on a tie); else the most recently active one.
+function pick(list, want, exact, prefix, cwd) {
   const recent = list.sort((a, b) => b.t - a.t);
-  if (want) return recent.find((s) => match(s, want));
+  if (want) return recent.find((s) => exact(s, want)) || recent.find((s) => prefix(s, want));
   let best = null, bestDistance = Infinity;
   for (const s of recent) {
     const d = projectDistance(s.cwd, cwd);
@@ -110,22 +123,46 @@ async function codexActiveTurn(s, threadId) {
   return (turns || []).find((x) => x.status === 'inProgress')?.id || null;
 }
 
+// Nobody to push to: no daemon directory, no socket in it, or a socket its daemon left behind.
+const noCodex = (e) => e.code === 'ENOENT' || e.code === 'ECONNREFUSED' || /no codex app-server daemon socket/.test(e.message);
+
+// A session with the first daemon socket that works, or null. Any cause but noCodex() is logged.
+async function codexSession() {
+  const { daemonSocks, session } = require('./codex-ws.js');
+  const errors = [];
+  try {
+    for (const sock of daemonSocks()) {
+      try {
+        const s = await session({ sock, timeoutMs: CODEX_TIMEOUT_MS });
+        noted.delete('codex daemon');
+        return s;
+      } catch (e) { errors.push(e); }
+    }
+  } catch (e) { errors.push(e); }
+  const e = errors.find((x) => !noCodex(x));
+  if (e) noteOnce('codex daemon', e.message, `codex daemon not usable: ${e.message}`);
+  return null;
+}
+
 // Returns a target with push()/close(), or null when no loaded thread matches.
 async function codexTarget(want, cwd) {
-  const { session } = require('./codex-ws.js');
-  let s;
-  try { s = await session(); } catch { return null; } // no codex daemon running: nobody to push to
+  const s = await codexSession();
+  if (!s) return null;
   try {
-    const loaded = (await s.call('thread/loaded/list', {})).result?.data || [];
+    const list = await s.call('thread/loaded/list', {});
+    if (list.error) throw new Error(`codex thread/loaded/list: ${list.error.message}`);
+    const loaded = (list.result?.data || []).filter((id) => !want || id.startsWith(want));
     const threads = [];
+    let failed = 0;
     for (const id of loaded) {
       // Metadata only: includeTurns fails on some threads and hydrates the whole history on the rest.
-      const r = await s.call('thread/read', { threadId: id });
-      if (r.error) { log(`codex thread/read ${id} failed: ${r.error.message}`); continue; }
+      const r = await s.call('thread/read', { threadId: id }).catch((e) => ({ error: e }));
+      if (r.error) { failed++; log(`codex thread/read ${id} failed: ${r.error.message}`); continue; }
       const t = r.result?.thread;
       if (t && !t.ephemeral) threads.push({ ...t, t: t.updatedAt || 0 });
     }
-    const th = pick(threads, want, (t, w) => t.id.startsWith(w), cwd);
+    if (failed && failed === loaded.length) throw new Error(`codex: none of the ${failed} loaded threads could be read`);
+    const th = pick(threads, want, (t, w) => t.id === w, (t, w) => t.id.startsWith(w), cwd);
     if (!th) { s.close(); return null; }
     // Without a reply to one of these the thread may or may not have the message, unless it was never sent.
     const submit = (method, params) => s.call(method, params).catch((e) => { e.unknown = e.sent !== false; throw e; });
@@ -134,7 +171,10 @@ async function codexTarget(want, cwd) {
       async push(m) {
         const input = [{ type: 'text', text: render(m) }];
         // Old daemons have no thread.status, so look for a running turn unless the thread is known to be idle.
-        const turnId = th.status?.type === 'idle' ? null : await codexActiveTurn(s, th.id);
+        const turnId = th.status?.type === 'idle' ? null : await codexActiveTurn(s, th.id).catch((e) => {
+          log(`codex turn lookup ${th.id} failed, trying turn/start: ${e.message}`);
+          return null;
+        });
         if (turnId) {
           const r = await submit('turn/steer', { threadId: th.id, expectedTurnId: turnId, input });
           if (!r.error) return `codex thread ${th.id} (steered running turn)`;
@@ -157,8 +197,9 @@ function agySessions() {
   try { files = fs.readdirSync(d); } catch { return []; }
   return files.filter((f) => f.endsWith('.json')).map((f) => {
     const r = readJson(path.join(d, f));
-    if (r && !alive(r.pid)) { try { fs.unlinkSync(path.join(d, f)); } catch {} return null; }
-    return r && { ...r, t: r.updatedAt || 0 };
+    if (!Number.isInteger(r?.pid) || r.pid <= 0) return null;
+    if (!alive(r.pid)) { try { fs.unlinkSync(path.join(d, f)); } catch {} return null; }
+    return r.conversationId && typeof r.conversationId === 'string' ? { ...r, t: r.updatedAt || 0 } : null;
   }).filter(Boolean);
 }
 
@@ -192,12 +233,12 @@ function agyPush(sess, m) {
 
 async function target(kind, want, cwd) {
   if (kind === 'claude') {
-    const s = pick(claudeSessions(), want, (x, w) => x.name === w || x.sessionId?.startsWith(w), cwd);
+    const s = pick(claudeSessions(), want, (x, w) => x.name === w, (x, w) => x.sessionId?.startsWith(w), cwd);
     return s && { push: (m) => claudePush(s, m) };
   }
   if (kind === 'codex') return codexTarget(want, cwd);
   if (kind === 'gemini') {
-    const s = pick(agySessions(), want, (x, w) => x.name === w || x.conversationId.startsWith(w), cwd);
+    const s = pick(agySessions(), want, (x, w) => x.name === w, (x, w) => x.conversationId.startsWith(w), cwd);
     return s && { push: (m) => agyPush(s, m) };
   }
   return null;
@@ -213,19 +254,25 @@ function readMessage(name, file) {
   return null;
 }
 
+const claims = new Set(); // the .pushing files this process is working on right now
 const parked = new Set(); // files this process must not push again: the session has the message, or may have it
 
 // Push one inbox file. Throws on a failed push, after putting the file back in the inbox.
 async function deliver(name, file) {
   const [kind, ...rest] = name.split('.');
-  const want = rest.join('.') || routes()[name] || routes()[kind];
   const m = readMessage(name, file);
   if (!m) return;
+  const addressed = rest.join('.'), r = addressed ? {} : routes();
+  const want = addressed || r[kind];
   const t = await target(kind, want, m.cwd);
-  if (!t) return log(`${m.id} -> ${name}: no live session, left in inbox`);
+  if (!t) {
+    const asked = want ? ` named ${JSON.stringify(want)} (from ${addressed ? 'the address' : 'routes.json'})` : '';
+    return noteOnce(file, asked, `${m.id} -> ${name}: no live session${asked}, left in inbox`);
+  }
   const claimed = `${file}.pushing`;
   try {
     try { fs.renameSync(file, claimed); } catch { return; } // mail_check took it first
+    claims.add(claimed);
     let where;
     try { where = await t.push(m); } catch (e) {
       if (e.unknown) parked.add(file);
@@ -233,11 +280,16 @@ async function deliver(name, file) {
       if (!e.unknown) throw e;
       return log(`${m.id} -> ${name}: push outcome unknown (${e.message}); left in inbox for mail_check, and this daemon will not push it again, to avoid a duplicate`);
     }
-    const read = path.join(ROOT, name, 'read');
-    fs.mkdirSync(read, { recursive: true });
-    fs.renameSync(claimed, path.join(read, path.basename(file)));
+    try {
+      const read = path.join(ROOT, name, 'read');
+      fs.mkdirSync(read, { recursive: true });
+      fs.renameSync(claimed, path.join(read, path.basename(file)));
+    } catch (e) {
+      parked.add(file);
+      return log(`${m.id} ${m.from} -> ${name}: pushed into ${where}, but the file could not be moved to read/: ${e.message}`);
+    }
     log(`${m.id} ${m.from} -> ${name}: pushed into ${where}`);
-  } finally { t.close?.(); }
+  } finally { claims.delete(claimed); t.close?.(); }
 }
 
 const RETRY_MS = Number(process.env.AGENT_MAIL_RETRY_MS) || 30000;
@@ -328,4 +380,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { deliver, scan, render, main, recoverClaims };
+module.exports = { deliver, scan, render, main, recoverClaims, claims };

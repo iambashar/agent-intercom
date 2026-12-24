@@ -33,7 +33,7 @@ Object.assign(process.env, {
   AGENT_MAIL_AGY_TIMEOUT_MS: '1000',
   AGENT_MAIL_CODEX_TIMEOUT_MS: '500',
 });
-const { scan } = require('../pushd.js');
+const { scan, claims } = require('../pushd.js');
 const { fakeDaemon, send } = require('./fake-codex.js');
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -204,4 +204,171 @@ test('a failed agy push does not put the message body in the log', async (t) => 
   assert.match(lines[0], /push failed, retry in 0\.1s: agentapi: exit code 3: bad token$/);
   assert.match(lines[1], /push failed/);
   assert.ok(!lines.join('\n').includes('MARKER'), lines.join('\n'));
+});
+
+test('waiting mail is logged once, with the session that was asked for', async (t) => {
+  const lines = captureLog(t);
+  const ROUTES = path.join(MAIL, 'routes.json');
+  t.after(() => fs.rmSync(ROUTES, { force: true }));
+  const m = drop('claude', 'waiting');
+  for (let i = 0; i < 3; i++) await scan('claude');
+  assert.deepStrictEqual(lines, [`${m.id} -> claude: no live session, left in inbox`]);
+  // A new reason is worth a new line.
+  fs.writeFileSync(ROUTES, '{"claude":"api"}');
+  for (let i = 0; i < 3; i++) await scan('claude');
+  assert.deepStrictEqual(lines.slice(1), [`${m.id} -> claude: no live session named "api" (from routes.json), left in inbox`]);
+  const m2 = drop('claude.web', 'waiting');
+  await scan('claude.web');
+  assert.strictEqual(lines[2], `${m2.id} -> claude.web: no live session named "web" (from the address), left in inbox`);
+});
+
+test('an unusable routes.json is ignored with one warning', async (t) => {
+  const got = claudeSession(t, 'solo', 'aaaa', 1);
+  const lines = captureLog(t);
+  const ROUTES = path.join(MAIL, 'routes.json');
+  t.after(() => fs.rmSync(ROUTES, { force: true }));
+  for (const [i, content] of ['null', '{"claude": '].entries()) {
+    fs.writeFileSync(ROUTES, content);
+    const ms = [drop('claude', 'a'), drop('claude', 'b')];
+    await scan('claude');
+    assert.ok(ms.every((m) => fs.existsSync(m.read)), lines.join('\n'));
+    assert.strictEqual(lines.filter((l) => /routes\.json/.test(l)).length, i + 1, lines.join('\n'));
+  }
+  assert.ok(got.length);
+});
+
+test('an exact session name wins over a more recent session with that id prefix', async (t) => {
+  const named = claudeSession(t, 'fe', 'aaaa', 1);
+  const byId = claudeSession(t, 'other', 'fe12', 2);
+  const m = drop('claude.fe', 'by name');
+  await scan('claude.fe');
+  assert.ok(fs.existsSync(m.read));
+  assert.strictEqual(byId.length, 0);
+  assert.match(named.join(''), /by name/);
+
+  agySession(t, { conversationId: 'conv-1', name: 'fe', updatedAt: 1 });
+  agySession(t, { conversationId: 'fe34', name: 'other', updatedAt: 2 }, process.ppid);
+  drop('gemini.fe', 'by name');
+  await scan('gemini.fe');
+  assert.deepStrictEqual(agyCalls(), ['conv-1']);
+});
+
+test('agy session records without a usable pid or conversation id are ignored', async (t) => {
+  agySession(t, { conversationId: 'conv-1', name: 'good', updatedAt: 1 });
+  agySession(t, { name: 'broken', updatedAt: 2 }, process.ppid);
+  const noPid = path.join(AGY_SESSIONS, 'x.json');
+  fs.writeFileSync(noPid, '{"conversationId":"conv-x","updatedAt":3}');
+  t.after(() => fs.rmSync(noPid, { force: true }));
+  const m = drop('gemini', 'plain');
+  const m2 = drop('gemini.good', 'named');
+  await scan('gemini');
+  await scan('gemini.good');
+  assert.deepStrictEqual(agyCalls(), ['conv-1', 'conv-1']);
+  assert.ok(fs.existsSync(m.read) && fs.existsSync(m2.read));
+  assert.ok(fs.existsSync(noPid) && fs.existsSync(path.join(AGY_SESSIONS, `${process.ppid}.json`)), 'not deleted');
+});
+
+test('mail pushed but not movable to read/ is reported as such and not pushed again', async (t) => {
+  const lines = captureLog(t);
+  agySession(t, { conversationId: 'conv-1' });
+  const m = drop('gemini', 'once');
+  fs.writeFileSync(path.join(MAIL, 'gemini', 'read'), 'not a directory');
+  await scan('gemini');
+  assert.match(lines[0], /pushed into agy conversation conv-1 .*the file could not be moved to read\/: EEXIST/);
+  assert.strictEqual(claims.size, 0);
+  // Even when another daemon puts the claim back.
+  fs.renameSync(`${m.file}.pushing`, m.file);
+  await scan('gemini');
+  await wait(200);
+  assert.deepStrictEqual(agyCalls(), ['conv-1']);
+  assert.strictEqual(lines.length, 1, lines.join('\n'));
+});
+
+test('a file is in the claims set while it is being pushed', async (t) => {
+  agySession(t, { conversationId: 'conv-1' });
+  fs.writeFileSync(AGY_DO, 'sleep 0.3\n');
+  const m = drop('gemini', 'in flight');
+  const done = scan('gemini');
+  await wait(100);
+  assert.deepStrictEqual([...claims], [`${m.file}.pushing`]);
+  await done;
+  assert.strictEqual(claims.size, 0);
+});
+
+test('a home directory that is a symlink is not a project under its real path either', async (t) => {
+  const home = fs.realpathSync(process.env.HOME);
+  assert.notStrictEqual(home, process.env.HOME);
+  agySession(t, { conversationId: 'in-home', cwd: home, updatedAt: 1 });
+  agySession(t, { conversationId: 'recent', cwd: '/work/x', updatedAt: 2 }, process.ppid);
+  drop('gemini', 'hi', { cwd: path.join(home, 'project') });
+  await scan('gemini');
+  assert.deepStrictEqual(agyCalls(), ['recent']);
+});
+
+// ---- Codex lookups ----
+test('a Codex thread that never answers does not hold up mail for another thread', async (t) => {
+  const lines = captureLog(t);
+  const calls = fakeCodex(t, {
+    'thread/loaded/list': loaded('hung-1', 'ok-1'),
+    'thread/read': (p) => (p.threadId === 'ok-1' ? thread('ok-1') : undefined),
+    'turn/start': () => STARTED,
+  });
+  const m = drop('codex.ok', 'addressed');
+  await scan('codex.ok');
+  assert.ok(fs.existsSync(m.read), lines.join('\n'));
+  assert.deepStrictEqual(calls('thread/read').map((c) => c.params.threadId), ['ok-1']);
+  // Without a thread in the address, the hung one is skipped after its timeout.
+  const m2 = drop('codex', 'anyone');
+  await scan('codex');
+  assert.ok(fs.existsSync(m2.read), lines.join('\n'));
+  assert.ok(lines.some((l) => /codex thread\/read hung-1 failed: .*timed out/.test(l)), lines.join('\n'));
+});
+
+test('turn/start is still tried when the turn lookup never answers', async (t) => {
+  const lines = captureLog(t);
+  fakeCodex(t, {
+    'thread/loaded/list': loaded('thr-1'),
+    'thread/read': () => thread('thr-1', { status: { type: 'active' } }),
+    'turn/start': () => STARTED,
+    'thread/turns/list': () => undefined,
+  });
+  const m = drop('codex', 'busy');
+  await scan('codex');
+  assert.ok(fs.existsSync(m.read), lines.join('\n'));
+});
+
+test('Codex lookup errors are failed pushes, not "no live session"', async (t) => {
+  const lines = captureLog(t);
+  const boom = () => ({ error: { code: -32603, message: 'boom' } });
+  const handlers = { 'thread/loaded/list': boom, 'thread/read': boom, 'turn/start': () => STARTED };
+  fakeCodex(t, handlers);
+  const m = drop('codex', 'retry me');
+  await scan('codex');
+  assert.match(lines.at(-1), /push failed, retry in 0\.1s: codex thread\/loaded\/list: boom/);
+  handlers['thread/loaded/list'] = loaded('thr-1');
+  await wait(110);
+  await scan('codex');
+  assert.match(lines.at(-1), /push failed, retry in 0\.2s: codex: none of the 1 loaded threads could be read/);
+  handlers['thread/read'] = () => thread('thr-1');
+  for (let i = 0; i < 50 && !fs.existsSync(m.read); i++) await wait(50); // its own retry timer delivers it
+  assert.ok(fs.existsSync(m.read), lines.join('\n'));
+});
+
+test('a Codex daemon that does not answer is logged once, also behind a dead socket', async (t) => {
+  const lines = captureLog(t);
+  const dir = path.join(tmp, 'codex-hung');
+  fs.mkdirSync(dir);
+  const d = fakeDaemon(path.join(dir, 'live'), () => {}); // never answers initialize
+  fs.writeFileSync(path.join(dir, 'live.lock'), '');
+  const dead = path.join(dir, 'dead'); // refuses connections: its process was killed without cleaning up
+  spawnSync(process.execPath, ['-e', `require('net').createServer().listen(${JSON.stringify(dead)}, () => process.kill(process.pid, 'SIGKILL'))`]);
+  const before = process.env.CODEX_DAEMON_DIR;
+  process.env.CODEX_DAEMON_DIR = dir;
+  t.after(() => { process.env.CODEX_DAEMON_DIR = before; d.close(); });
+  drop('codex', 'hello?');
+  await scan('codex');
+  await scan('codex');
+  assert.strictEqual(lines.length, 2, lines.join('\n'));
+  assert.match(lines[0], /codex daemon not usable: codex initialize timed out/);
+  assert.match(lines[1], /no live session, left in inbox/);
 });
