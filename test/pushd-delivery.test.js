@@ -156,6 +156,17 @@ test('an agy push that times out is not repeated, and the mail stays readable', 
   assert.match(mine[0], /outcome unknown \(agentapi: timed out after 1s\)/);
 });
 
+test('an agy that ignores SIGTERM cannot hold up the queue', async (t) => {
+  captureLog(t);
+  agySession(t, { conversationId: 'conv-1' });
+  fs.writeFileSync(AGY_DO, `exec ${JSON.stringify(process.execPath)} -e 'process.on("SIGTERM", () => {}); setTimeout(() => {}, 5000)'\n`);
+  const m = drop('gemini', 'stuck');
+  const start = Date.now();
+  await scan('gemini');
+  assert.ok(Date.now() - start < 3000, `the scan took ${Date.now() - start} ms`);
+  assert.ok(fs.existsSync(m.file) && !fs.existsSync(`${m.file}.pushing`));
+});
+
 for (const [method, status] of [['turn/start', 'idle'], ['turn/steer', 'active']]) {
   test(`a Codex connection dropped after ${method} is not pushed again`, async (t) => {
     const lines = captureLog(t);

@@ -19,7 +19,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 
-const ROOT = process.env.AGENT_MAIL_DIR || path.join(os.homedir(), '.agent-mail');
+const ROOT = path.resolve(process.env.AGENT_MAIL_DIR || path.join(os.homedir(), '.agent-mail'));
 const CLAUDE_SESSIONS = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'sessions');
 const AGY = process.env.AGY_BIN || 'agy';
 const CODEX_TIMEOUT_MS = Number(process.env.AGENT_MAIL_CODEX_TIMEOUT_MS) || 15000; // per call
@@ -226,6 +226,7 @@ function agyPush(sess, m) {
       execFile(AGY, ['agentapi', 'send-message', sess.conversationId, render(m)], {
         env: { ...process.env, ANTIGRAVITY_LS_ADDRESS: sess.lsAddress, ANTIGRAVITY_CSRF_TOKEN: sess.csrfToken },
         timeout: AGY_TIMEOUT_MS,
+        killSignal: 'SIGKILL', // an agy that ignored SIGTERM would hold up this mailbox name for as long as it ran
       }, done);
     } catch (e) { done(e); } // some spawn errors are thrown: E2BIG, or a NUL byte in the body
   });
