@@ -34,6 +34,7 @@ SSH="ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o Cont
 RETRY=" (will retry)"
 [ "${1:-}" = once ] && RETRY=""
 failed=0
+remote_ready=""
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*"; }
 
 ensure_remote() {
@@ -86,6 +87,10 @@ EOF
 
 pass() {
   local a n names
+  if [ -z "$remote_ready" ]; then
+    ensure_remote || { log "warning: could not reach $HOST yet"; failed=1; return; }
+    remote_ready=1
+  fi
   for a in $(push_names); do
     mkdir -p "$LOCAL/$a/inbox" "$LOCAL/$a/read"
     [ -z "$(ls "$LOCAL/$a/inbox"/*.json 2>/dev/null)" ] && continue
@@ -114,7 +119,6 @@ pass() {
   done
 }
 
-ensure_remote || { log "warning: could not reach $HOST yet"; failed=1; }
 for a in $REMOTE_AGENTS; do mkdir -p "$LOCAL/$a/inbox" "$LOCAL/$a/read"; date +%s000 > "$LOCAL/$a/alive"; done
 if [ "${1:-}" = once ]; then pass; exit $failed; fi
 log "bridge up: $HOST remote=[$REMOTE_AGENTS] local=[$LOCAL_AGENTS] every ${INTERVAL}s"
