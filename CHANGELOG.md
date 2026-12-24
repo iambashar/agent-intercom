@@ -4,6 +4,8 @@ All notable changes to this project. Versions follow [semver](https://semver.org
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
 ### Added
 - `gemini.<name>` reaches an Antigravity session by name, like `claude.<name>`. `agy-register.sh` takes the name from its first argument or `AGENT_MAIL_SESSION_NAME`, else from the git repository or directory, as a lowercase slug such as `api-server`. A newly registered session also gets the mail waiting for its name.
 
@@ -77,7 +79,8 @@ First public release, published as `agent-intercom` on npm.
 - Recipient names such as `..` could write outside the mailbox.
 - `agy-register.sh` needed zsh; it is POSIX `sh` now, with quoted paths.
 
-[Unreleased]: https://github.com/iambashar/agent-intercom/compare/v0.2.6...HEAD
+[Unreleased]: https://github.com/iambashar/agent-intercom/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/iambashar/agent-intercom/compare/v0.2.6...v0.3.0
 [0.2.6]: https://github.com/iambashar/agent-intercom/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/iambashar/agent-intercom/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/iambashar/agent-intercom/compare/v0.2.3...v0.2.4
