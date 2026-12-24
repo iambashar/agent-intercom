@@ -27,6 +27,15 @@ test('push install on Linux restarts a daemon that is already running', (t) => {
   assert.match(out, /daemon running/);
 });
 
+test('the systemd unit stops only the daemon, so a push in flight can finish', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'push-unit-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'systemctl'), '#!/bin/sh\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'linux.js'), "Object.defineProperty(process, 'platform', { value: 'linux' });");
+  spawnSync(process.execPath, ['-r', path.join(dir, 'linux.js'), path.join(__dirname, '..', 'cli.js'), 'push', 'install'], { env: { HOME: dir, PATH: dir } });
+  assert.match(fs.readFileSync(path.join(dir, '.config/systemd/user/agent-intercom-pushd.service'), 'utf8'), /\[Service\]\n[^[]*^KillMode=mixed$/m);
+});
+
 test('push install on Linux reports a failed restart', (t) => {
   assert.match(pushInstall(t, 'restart').out, /systemctl failed\nboom/);
 });

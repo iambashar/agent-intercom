@@ -252,6 +252,7 @@ function pushInstall() {
   } else if (process.platform === 'linux') {
     if (!has('systemctl')) return fail('push: there is no systemd here (systemctl not found), nothing was installed; run "agent-intercom push run" under another supervisor');
     fs.mkdirSync(path.dirname(SYSTEMD_UNIT), { recursive: true });
+    // KillMode=mixed: a stop signals only the daemon, not an agy child in the middle of a push, so that push can finish.
     fs.writeFileSync(SYSTEMD_UNIT, `[Unit]
 Description=agent-intercom push daemon
 
@@ -259,6 +260,7 @@ Description=agent-intercom push daemon
 ExecStart=${unitQuote(node)} ${unitQuote(script).replace(/\$/g, '$$$$')}
 ${Object.entries(env).map(([k, v]) => `Environment=${unitQuote(`${k}=${v}`)}`).join('\n')}
 Restart=always
+KillMode=mixed
 
 [Install]
 WantedBy=default.target
