@@ -4,6 +4,9 @@ All notable changes to this project. Versions follow [semver](https://semver.org
 
 ## [Unreleased]
 
+### Added
+- MCP 2026-07-28 support: the server answers `server/discover` and offers a `mail.received` poll event (extension `io.modelcontextprotocol/events`). It fires for mail left in your own inbox that live push did not deliver, once it is about 5 s old, and carries only the id and sender. Sessions that start with `initialize` see no change.
+
 ## [0.4.1] - 2026-12-24
 
 ### Added
