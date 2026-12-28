@@ -286,7 +286,7 @@ async function handle(req) {
     case 'events/list':
       return { events: EVENTS };
     case 'events/poll':
-      return poll(req.params);
+      return poll(req.params ?? undefined);
     case 'tools/list':
       return { tools: TOOLS };
     case 'tools/call': {

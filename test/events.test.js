@@ -208,4 +208,5 @@ test('an unknown event, any arguments or a bad cursor is invalid params', async 
     assert.strictEqual(r.error?.code, -32602, JSON.stringify(params));
   }
   assert.ok((await a.rpc('events/poll', { name: 'mail.received', cursor: null })).result, 'arguments may be left out');
+  assert.strictEqual((await a.rpc('events/poll', null)).error?.code, -32602, 'params null');
 });

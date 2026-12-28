@@ -65,7 +65,7 @@ test('agy-register.sh names a session after its repository, worktree parent, sub
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-names-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const git = (cwd, ...a) => {
-    const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'protocol.file.allow=always', ...a], { cwd, encoding: 'utf8' });
+    const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', '-c', 'protocol.file.allow=always', ...a], { cwd, encoding: 'utf8' });
     assert.strictEqual(r.status, 0, r.stderr);
   };
   const sub = path.join(root, 'sub'), repo = path.join(root, 'My Repo'), wt = path.join(root, 'wt'), plain = path.join(root, 'plain dir');
