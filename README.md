@@ -148,6 +148,8 @@ Give each client its own `AGENT_NAME`. The Devin CLI, for example, also loads th
 | `mail_check(wait_seconds?)` | Read and consume your messages; with `wait_seconds` (max 300) it blocks until one arrives, also with live push on |
 | `mail_peers()` | List known agents |
 
+A client that speaks MCP 2026-07-28 with the events extension (Claude Code does) can also subscribe to the `mail.received` poll event. It fires once for each message that waits in the agent's own inbox and that live push did not take, about 5 s after it arrives. It carries only the message id and sender; the agent then calls `mail_check` to read it. Polling never claims or moves mail.
+
 <a id="how-push-works"></a>
 
 ## <img src="https://raw.githubusercontent.com/iambashar/agent-intercom/main/docs/assets/icon-gear.svg" width="30" height="30" alt=""> How push works
